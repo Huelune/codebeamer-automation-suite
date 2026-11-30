@@ -144,6 +144,26 @@ class TrackerBaselineExportTest(unittest.TestCase):
         self.assertEqual(summary.item_count, 3)
         self.assertEqual(summary.data_row_count, 4)
 
+    def test_result_uses_item_kind_unless_selected_changes_only(self) -> None:
+        # 아이템 1은 이름·상태가 바뀌었지만 description은 그대로다.
+        expected = {False: ("변경", 1, 0), True: ("변경 없음", 0, 1)}
+        for changes_only, (label, changed, unchanged) in expected.items():
+            with self.subTest(selected_changes_only=changes_only):
+                workbook, _summary = create_baseline_comparison_workbook(
+                    self.result,
+                    tracker_name="요구사항",
+                    reference_label="현재 상태",
+                    comparison_label="R1",
+                    selected_field_keys=("description",),
+                    selected_changes_only=changes_only,
+                )
+                summary_sheet = workbook["요약"]
+                self.assertEqual(workbook["비교 결과"]["A3"].value, label)
+                self.assertEqual(workbook["비교 결과"]["A4"].value, "신규")
+                self.assertEqual(summary_sheet["B11"].value, changed)
+                self.assertEqual(summary_sheet["B12"].value, unchanged)
+                self.assertEqual(summary_sheet["A14"].value, "결과 판정")
+
     def test_exported_file_reopens_with_merged_ranges_and_without_formula_injection(self) -> None:
         injected = _item(4, name="=HYPERLINK('unsafe')", status="Open")
         result = compare_tracker_items(
