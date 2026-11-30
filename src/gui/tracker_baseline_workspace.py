@@ -650,6 +650,7 @@ class BaselineWorkspacePanel(QWidget):
         if field_dialog.exec() != QDialog.DialogCode.Accepted:
             return
         selected_keys = field_dialog.selected_field_keys()
+        selected_changes_only = field_dialog.selected_changes_only()
         default_name = f"baseline_comparison_{tracker.tracker_id}.xlsx"
         output_path, _selected_filter = QFileDialog.getSaveFileName(
             self,
@@ -670,6 +671,7 @@ class BaselineWorkspacePanel(QWidget):
                 reference_label=reference_label,
                 comparison_label=comparison_label,
                 selected_field_keys=selected_keys,
+                selected_changes_only=selected_changes_only,
             )
 
         def failed(exc: Exception) -> None:
