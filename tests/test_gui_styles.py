@@ -37,6 +37,11 @@ class GuiStylesTest(unittest.TestCase):
         self.assertIn("QFrame#activity_summary_card", stylesheet)
         self.assertIn("QDialog#activity_history_clear_dialog", stylesheet)
 
+    def test_message_box_background_is_set_for_every_theme(self) -> None:
+        # 배경을 정하지 않으면 OS 어두운 모드에서 어두운 배경에 어두운 글자가 된다.
+        self.assertEqual(build_gui_stylesheet("kefico").count("QMessageBox,"), 1)
+        self.assertEqual(build_gui_stylesheet("igloo").count("QMessageBox,"), 2)
+
     def test_build_gui_stylesheet_defaults_to_kefico_when_theme_is_invalid(self) -> None:
         default_stylesheet = build_gui_stylesheet(DEFAULT_GUI_THEME)
         invalid_stylesheet = build_gui_stylesheet("nope")
