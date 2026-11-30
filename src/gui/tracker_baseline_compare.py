@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
+from dataclasses import replace
 from enum import Enum
 from typing import Any
 
@@ -227,6 +229,29 @@ def compare_tracker_items(
         )
         comparisons.append(TrackerItemComparison(item_id, kind, before, after, fields))
     return BaselineComparisonResult(before_source, after_source, tuple(comparisons))
+
+
+def exclude_fields_from_result(
+    result: BaselineComparisonResult,
+    excluded_keys: Collection[str],
+) -> BaselineComparisonResult:
+    """제외한 필드만 달라진 아이템을 '변경 없음'으로 본 결과를 만든다.
+
+    필드 값과 필드별 변경 표시는 그대로 둔다. 신규·삭제 아이템도 그대로다.
+    """
+    if not excluded_keys:
+        return result
+    items = tuple(
+        replace(item, kind=BaselineComparisonKind.UNCHANGED)
+        if item.kind is BaselineComparisonKind.CHANGED
+        and not any(
+            field.is_changed and field.field_key not in excluded_keys
+            for field in item.fields
+        )
+        else item
+        for item in result.items
+    )
+    return BaselineComparisonResult(result.before_source, result.after_source, items)
 
 
 def _field_comparisons(

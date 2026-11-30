@@ -10,6 +10,7 @@ from openpyxl import load_workbook
 
 from src.gui.tracker_baseline_compare import BaselineComparisonSource
 from src.gui.tracker_baseline_compare import compare_tracker_items
+from src.gui.tracker_baseline_compare import exclude_fields_from_result
 from src.gui.tracker_baseline_export import LONG_VALUE_CELL_LINE_FEEDS
 from src.gui.tracker_baseline_export import LONG_VALUE_CELL_TEXT
 from src.gui.tracker_baseline_export import LONG_VALUE_SHEET_TITLE
@@ -163,6 +164,30 @@ class TrackerBaselineExportTest(unittest.TestCase):
                 self.assertEqual(summary_sheet["B11"].value, changed)
                 self.assertEqual(summary_sheet["B12"].value, unchanged)
                 self.assertEqual(summary_sheet["A14"].value, "결과 판정")
+
+    def test_excluded_fields_are_reflected_in_exported_result(self) -> None:
+        # 아이템 1에서 달라진 필드를 모두 제외하면 변경 없음이 된다. 신규·삭제는 그대로다.
+        changed_keys = {
+            field.field_key for field in self.result.items[0].fields if field.is_changed
+        }
+        self.assertIs(exclude_fields_from_result(self.result, set()), self.result)
+        partly = exclude_fields_from_result(self.result, changed_keys - {"name"})
+        self.assertEqual(partly.items[0].kind.value, self.result.items[0].kind.value)
+
+        excluded = exclude_fields_from_result(self.result, changed_keys)
+        workbook, _summary = create_baseline_comparison_workbook(
+            excluded,
+            tracker_name="요구사항",
+            reference_label="현재 상태",
+            comparison_label="R1",
+            selected_field_keys=("name",),
+        )
+
+        sheet = workbook["비교 결과"]
+        self.assertEqual(sheet["A3"].value, "변경 없음")
+        self.assertEqual(sheet["A4"].value, "신규")
+        self.assertEqual(sheet["A5"].value, "삭제")
+        self.assertTrue(any(field.is_changed for field in excluded.items[0].fields))
 
     def test_exported_file_reopens_with_merged_ranges_and_without_formula_injection(self) -> None:
         injected = _item(4, name="=HYPERLINK('unsafe')", status="Open")

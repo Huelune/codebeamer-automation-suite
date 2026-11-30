@@ -17,6 +17,7 @@ from src.gui.tracker_baseline_export_dialog import BaselineExportFieldDialog
 from src.gui.tracker_hierarchy_export_dialog import TrackerHierarchyExportFieldDialog
 from src.gui.tracker_query_models import TrackerItemSummary
 from src.gui.tracker_workspace import CHILDREN_LOADED_ROLE
+from src.gui.tracker_workspace_support import BASELINE_COMPARISON_ROLE
 from tests.gui_widget_cleanup import tearDownModule  # noqa: F401
 from tests.tracker_workspace_fixtures import TrackerWorkspaceTestCase
 from tests.tracker_workspace_fixtures import _DeferredTask
@@ -642,6 +643,69 @@ class TrackerWorkspaceBaselineTest(TrackerWorkspaceTestCase):
         self.assertEqual(
             self.page.baseline_workspace.baseline_result_table.item(deleted_row, 3).text(), "—"
         )
+
+    def test_excluded_fields_change_result_kind_and_are_saved(self) -> None:
+        self.page.activate()
+        result = compare_tracker_items(
+            (
+                TrackerItemSummary.from_raw(
+                    {"id": 9001001, "name": "Same", "description": "old"}
+                ),
+                TrackerItemSummary.from_raw(
+                    {"id": 9001002, "name": "Earlier", "description": "old"}
+                ),
+            ),
+            (
+                TrackerItemSummary.from_raw(
+                    {"id": 9001001, "name": "Same", "description": "new"}
+                ),
+                TrackerItemSummary.from_raw(
+                    {"id": 9001002, "name": "Current", "description": "new"}
+                ),
+            ),
+            before_source=BaselineComparisonSource(11),
+            after_source=BaselineComparisonSource(None),
+        )
+        workspace = self.page.baseline_workspace
+        table = workspace.baseline_result_table
+        saved: list[list[str]] = []
+        workspace._excluded_fields_saver = saved.append
+        workspace._baseline_comparison_result = result
+        workspace._populate_baseline_field_filter(result)
+        workspace._render_baseline_comparison_results()
+
+        def shown() -> dict[int, tuple[BaselineComparisonKind, str]]:
+            rows = {}
+            for row in range(table.rowCount()):
+                comparison = table.item(row, 1).data(BASELINE_COMPARISON_ROLE)
+                rows[comparison.item_id] = (comparison.kind, table.item(row, 3).text())
+            return rows
+
+        self.assertEqual(workspace.baseline_excluded_fields_button.text(), "제외 필드")
+        self.assertEqual(shown()[9001001], (BaselineComparisonKind.CHANGED, "1"))
+
+        action = next(
+            action
+            for action in workspace.baseline_excluded_fields_menu.actions()
+            if action.data() == "description"
+        )
+        action.trigger()
+
+        # description만 달라진 아이템은 변경 없음, 이름도 달라진 아이템은 그대로 변경이다.
+        self.assertEqual(shown()[9001001], (BaselineComparisonKind.UNCHANGED, "0"))
+        self.assertEqual(shown()[9001002], (BaselineComparisonKind.CHANGED, "1"))
+        self.assertEqual(workspace.baseline_excluded_fields_button.text(), "제외 필드 1개")
+        self.assertEqual(saved, [["description"]])
+        self.assertIs(workspace._baseline_comparison_result, result)
+        self.assertEqual(
+            [item.kind for item in workspace._filtered_baseline_comparisons()],
+            [BaselineComparisonKind.UNCHANGED, BaselineComparisonKind.CHANGED],
+        )
+
+        action.trigger()
+
+        self.assertEqual(shown()[9001001], (BaselineComparisonKind.CHANGED, "1"))
+        self.assertEqual(saved[-1], [])
 
     def test_baseline_field_filter_ands_with_kind_and_search_without_server_calls(self) -> None:
         self.page.activate()
