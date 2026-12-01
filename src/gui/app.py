@@ -25,8 +25,7 @@ def run_gui(*, smoke_test: bool = False) -> int:
 
     existing_app = QApplication.instance()
     app = existing_app if isinstance(existing_app, QApplication) else QApplication([])
-    # 테마가 모두 밝은 배경 기준이라, Windows 다크 모드에서 스타일 없는 창(QMessageBox 등)이
-    # 어두운 배경 + 어두운 글자가 되지 않게 밝은 색 구성을 고정한다.
+    # 테마가 밝은 배경만 정의하므로 OS 어두운 모드를 따르지 않게 한다.
     app.styleHints().setColorScheme(Qt.ColorScheme.Light)
     DIAGNOSTICS.clear()
     install_global_exception_handler(app, diagnostics=DIAGNOSTICS)

@@ -1074,6 +1074,9 @@ class SettingsCenterPage(QWidget):
             # 지금 저장된 값으로 바꿔 덮어쓰지 않게 한다. 가져온 즐겨찾기만 그대로 둔다.
             stored = self.settings_store.load_app_settings()
             self.draft_settings.workspace_recent_trackers = stored.workspace_recent_trackers
+            self.draft_settings.workspace_baseline_excluded_fields = (
+                stored.workspace_baseline_excluded_fields
+            )
             if not self._favorites_imported:
                 self.draft_settings.workspace_favorites = stored.workspace_favorites
             self.settings_store.save_app_settings(self.draft_settings)

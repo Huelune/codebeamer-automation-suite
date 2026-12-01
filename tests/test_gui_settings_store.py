@@ -699,6 +699,25 @@ class GuiAppSettingsStoreTest(unittest.TestCase):
             self.assertEqual(exported["workspace_favorites"], saved)
             self.assertEqual(store.import_app_settings(export_path).workspace_favorites, saved)
 
+    def test_baseline_excluded_fields_are_cleaned_up_and_kept_out_of_exports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = _DeterministicSettingsStore(
+                Path(tmp_dir), credential_store=_FakeCredentialStore()
+            )
+            store.ensure_app_settings()
+
+            store.save_workspace_baseline_excluded_fields(
+                ["children", " modifiedAt ", "children", "", 3]  # type: ignore[list-item]
+            )
+
+            remembered = store.load_app_settings().workspace_baseline_excluded_fields
+            self.assertEqual(remembered, ["children", "modifiedAt"])
+
+            export_path = Path(tmp_dir) / "exported.json"
+            store.export_app_settings(export_path)
+            exported = json.loads(export_path.read_text(encoding="utf-8"))
+            self.assertNotIn("workspace_baseline_excluded_fields", exported)
+
     def test_workspace_recent_trackers_are_cleaned_up_and_kept_out_of_exports(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             store = _DeterministicSettingsStore(

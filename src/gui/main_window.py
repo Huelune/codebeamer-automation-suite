@@ -249,6 +249,12 @@ class MainWindow(QMainWindow):
             bulk_chunk_size_saver=self.settings_store.save_bulk_update_chunk_size,
             recent_trackers=self.settings_store.load_app_settings().workspace_recent_trackers,
             recent_trackers_saver=self.settings_store.save_workspace_recent_trackers,
+            baseline_excluded_fields=(
+                self.settings_store.load_app_settings().workspace_baseline_excluded_fields
+            ),
+            baseline_excluded_fields_saver=(
+                self.settings_store.save_workspace_baseline_excluded_fields
+            ),
             favorites_loader=lambda: self.settings_store.load_app_settings().workspace_favorites,
             favorites_saver=self.settings_store.save_workspace_favorites,
             busy_started=self._begin_busy,
