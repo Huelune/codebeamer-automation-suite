@@ -51,6 +51,9 @@ lint 규칙과 type check 범위는 저장소 루트 `pyproject.toml`에 정의�
 - [Codebeamer 업로드 조사 정리](./codebeamer-upload-reference.md)
   다른 프로젝트에서 재사용할 수 있도록 Codebeamer 업로드에 필요한 API, schema 규칙, payload 규칙, 한계를 한 문서로 묶었습니다.
 
+- [업로드 기능 동작 정리](./upload-feature-guide.md)
+  현재 코드 기준으로 업로드 진입점, create/update/upsert 동작, Excel 해석, 검증, 업로드 순서, 오류·중단·결과와 코드·테스트 위치를 정리합니다.
+
 - [Codebeamer 프로젝트 시작 패키지](./codebeamer-project-start-kit.md)
   live tracker schema export와 시작 템플릿을 함께 사용하는 권장 시작 절차를 정리합니다.
 
