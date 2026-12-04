@@ -107,10 +107,19 @@ git push origin v0.1.0
 ## GitHub Actions 동작
 
 Windows Release workflow는 pull request, 수동 실행, `main` push와 `v*` 태그 push에서 실행됩니다.
-`main` push는 각각 통과한 PR이 병합 뒤에도 함께 통과하는지 확인하는 것이 목적이라 lint와 테스트만
-실행하고 빌드는 건너뜁니다. 나머지 경우에는 Windows Server 2022 x64에서 전체 단위 테스트,
-PyInstaller `onedir` 빌드, 패키지의 `--version`과 `--smoke-test`, ZIP 생성과 SHA-256 계산을
-수행합니다.
+모든 경우에 Windows Server 2022 x64에서 전체 단위 테스트, PyInstaller `onedir` 빌드, 패키지의
+`--version`과 `--smoke-test`, ZIP 생성과 SHA-256 계산을 수행합니다. 빌드는 lint 뒤에 테스트와 병렬로
+돌아갑니다.
+
+동시 실행은 다음처럼 다룹니다.
+
+- PR과 수동 실행: 같은 브랜치에 새 실행이 시작되면 앞 실행을 취소합니다.
+- `main` push: push마다 커밋 SHA별로 따로 실행하며 서로 취소하거나 대기 중에 밀어내지 않습니다.
+- 태그 push: 취소하지 않습니다.
+
+여러 커밋을 한 번에 `main`에 push하면 workflow는 그 push의 마지막 커밋(push 끝 SHA) 기준으로 한 번만
+실행됩니다. 중간 커밋의 artifact는 만들어지지 않으며, artifact 이름의 `dev-<SHA 앞 7자리>`도 push 끝
+SHA입니다.
 
 재현 가능한 Release 빌드를 위해 다음 도구 체인을 고정합니다.
 
@@ -123,8 +132,13 @@ Release 의존성을 바꿀 때는 일반 개발용 `requirements.txt`만 수정
 `requirements-release.txt`의 직접 의존성 버전도 명시적으로 검토합니다. 설치 과정에서 결정되는 전이
 의존성은 매 빌드의 `pip freeze` 결과를 `DEPENDENCIES.txt`로 패키지에 보존합니다.
 
-PR·수동 실행·태그 빌드의 Portable ZIP과 체크섬은 workflow artifact로 7일간 보관됩니다. PR과 수동
-실행 artifact는 검증용이며 GitHub Release로 게시되지 않습니다.
+PR·수동 실행·`main` push·태그 빌드의 Portable ZIP과 `SHA256SUMS.txt`는 workflow artifact
+`windows-release-<버전>`으로 7일간 보관됩니다. PR, 수동 실행과 `main` push artifact는 검증용이며
+GitHub Release로 게시되지 않습니다.
+
+빌드가 테스트와 병렬로 돌기 때문에 테스트가 실패해도 artifact는 올라갈 수 있습니다. artifact는 실행
+전체(lint, 테스트, 빌드)가 성공으로 표시된 실행에서만 내려받아 쓰고, 쓰기 전에 `SHA256SUMS.txt`로
+ZIP을 확인합니다.
 
 태그 실행에서만 Release job이 이어집니다. 이 job은 다음 조건을 모두 확인합니다.
 

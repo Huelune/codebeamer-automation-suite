@@ -109,6 +109,33 @@ class WindowsReleasePackagingContractTest(unittest.TestCase):
         )
         self.assertNotIn("pull_request_target", workflow)
 
+    def test_build_runs_on_every_trigger_in_parallel_with_tests(self) -> None:
+        workflow = (
+            REPOSITORY_ROOT / ".github" / "workflows" / "windows-release.yml"
+        ).read_text(encoding="utf-8")
+        build_job = workflow.split("\n  build:\n", 1)[1].split("\n  release:\n", 1)[0]
+        build_header = build_job.split("    steps:", 1)[0]
+
+        self.assertNotIn("    if:", build_header)
+        self.assertIn("    needs: lint\n", build_header)
+        self.assertIn("retention-days: 7", build_job)
+        self.assertIn("release-artifacts/SHA256SUMS.txt", build_job)
+        self.assertIn("needs: [build, test]", workflow)
+
+    def test_concurrency_splits_main_pushes_by_sha(self) -> None:
+        workflow = (
+            REPOSITORY_ROOT / ".github" / "workflows" / "windows-release.yml"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn(
+            "github.event_name == 'push' && github.ref == 'refs/heads/main' "
+            "&& github.sha || github.ref }}",
+            workflow,
+        )
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name != 'push' }}", workflow
+        )
+
     def test_workflow_actions_are_pinned_to_full_commit_shas(self) -> None:
         workflow = (
             REPOSITORY_ROOT / ".github" / "workflows" / "windows-release.yml"

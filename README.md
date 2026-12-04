@@ -38,7 +38,9 @@ py -3 cli_main.py
 - `.xls` 처리는 Windows에 설치된 데스크톱 Microsoft Excel이 필요합니다.
 - 현재 EXE는 코드 서명하지 않아 Windows SmartScreen 경고가 표시될 수 있습니다.
 - Release의 `SHA256SUMS.txt`와 GitHub attestation을 확인한 파일만 실행합니다.
-- PR·수동 실행 artifact는 7일간 보관되는 검증용 결과이며 GitHub Release가 아닙니다.
+- PR·수동 실행·`main` push artifact(ZIP과 체크섬)는 7일간 보관되는 검증용 결과이며 GitHub Release가
+  아닙니다. 실행 전체가 성공한 실행의 artifact만 씁니다. 여러 커밋을 한 번에 push하면 push 끝 SHA 기준
+  artifact 하나만 만들어집니다.
 
 정식 태그는 `vX.Y.Z`, 릴리스 후보는 `vX.Y.Z-rc.N` 형식입니다. 태그 커밋이 `main` 이력에 포함되고
 태그의 기본 버전이 `VERSION`과 일치할 때만 Release가 게시됩니다. 따라서 아직 병합되지 않은 PR은
