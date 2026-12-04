@@ -27,18 +27,18 @@ CLI 보조 실행:
 py -3 cli_main.py
 ```
 
-## Windows Portable ZIP
+## Windows 단일 EXE
 
-배포된 GitHub Release 자산은 Windows 10/11 x64용 Portable ZIP입니다. 정식 버전의
-`Codebeamer-Automation-Suite-vX.Y.Z-windows-x64.zip`을 받은 뒤 ZIP 전체를 새 폴더에 풀고
-`CodebeamerAutomationSuite.exe`를 실행합니다. PyInstaller `onedir` 패키지이므로 EXE와 `_internal`
-디렉터리를 분리하면 실행할 수 없습니다.
+배포된 GitHub Release 자산은 Windows 10/11 x64용 단일 EXE입니다. 정식 버전의
+`Codebeamer-Automation-Suite-vX.Y.Z-windows-x64.exe`를 받아 그대로 실행합니다. PyInstaller `onefile`
+패키지이므로 압축 해제나 함께 둘 파일이 필요 없습니다. 익명 오프라인 샘플은 배포 파일에 넣지 않으며
+저장소의 `data/gui-offline-sample`에 있습니다.
 
 - `.xlsx`는 패키지에 포함된 의존성으로 지원합니다.
 - `.xls` 처리는 Windows에 설치된 데스크톱 Microsoft Excel이 필요합니다.
 - 현재 EXE는 코드 서명하지 않아 Windows SmartScreen 경고가 표시될 수 있습니다.
 - Release의 `SHA256SUMS.txt`와 GitHub attestation을 확인한 파일만 실행합니다.
-- PR·수동 실행·`main` push artifact(ZIP과 체크섬)는 7일간 보관되는 검증용 결과이며 GitHub Release가
+- PR·수동 실행·`main` push artifact(EXE와 체크섬)는 7일간 보관되는 검증용 결과이며 GitHub Release가
   아닙니다. 실행 전체가 성공한 실행의 artifact만 씁니다. 여러 커밋을 한 번에 push하면 push 끝 SHA 기준
   artifact 하나만 만들어집니다.
 
@@ -46,8 +46,8 @@ py -3 cli_main.py
 태그의 기본 버전이 `VERSION`과 일치할 때만 Release가 게시됩니다. 따라서 아직 병합되지 않은 PR은
 배포에 포함되지 않습니다.
 
-다운로드, 압축 해제, 체크섬·attestation 확인, 버전 변경과 태그 생성 절차 및 현재 검증 한계는
-[Windows Portable ZIP 배포 가이드](./docs/windows-release.md)에 정리했습니다.
+다운로드, 체크섬·attestation 확인, 버전 변경과 태그 생성 절차 및 현재 검증 한계는
+[Windows 단일 EXE 배포 가이드](./docs/windows-release.md)에 정리했습니다.
 
 ## GUI 오프라인 예시 데이터
 
@@ -159,7 +159,7 @@ lint 규칙과 type check 범위는 `pyproject.toml`에 있고, CI의 `Lint and 
 - [아키텍처](./docs/architecture.md)
 - [GUI 사용 가이드](./docs/gui-plan.md)
 - [CLI 사용 가이드](./docs/cli-guide.md)
-- [Windows Portable ZIP 배포 가이드](./docs/windows-release.md)
+- [Windows 단일 EXE 배포 가이드](./docs/windows-release.md)
 - [트러블슈팅](./docs/troubleshooting.md)
 
 ## UML 렌더링

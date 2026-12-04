@@ -82,7 +82,7 @@ lint 규칙과 type check 범위는 저장소 루트 `pyproject.toml`에 정의�
 
 - [트러블슈팅](./troubleshooting.md)
   자주 발생하는 에러와 대응 방법을 정리합니다.
-- [Windows Portable ZIP 배포](./windows-release.md)
+- [Windows 단일 EXE 배포](./windows-release.md)
   GitHub Release 자산의 지원 범위, 실행 방법과 배포 절차를 정리합니다.
 
 - [호환 경로 감사](./compatibility.md)

@@ -72,30 +72,25 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# onefile: binaries and data live inside the EXE so the EXE alone is the release.
+# At runtime they unpack to sys._MEIPASS, which application_root() already honors.
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name="CodebeamerAutomationSuite",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    contents_directory="_internal",
-)
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name="CodebeamerAutomationSuite",
 )

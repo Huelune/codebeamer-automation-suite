@@ -24,7 +24,7 @@ class WindowsReleasePackagingContractTest(unittest.TestCase):
         )
         self.assertNotIn("Path(SPECPATH).resolve().parent.parent", spec)
 
-    def test_spec_keeps_windowed_onedir_runtime_contract(self) -> None:
+    def test_spec_keeps_windowed_onefile_runtime_contract(self) -> None:
         spec = (
             REPOSITORY_ROOT / "packaging" / "CodebeamerAutomationSuite.spec"
         ).read_text(encoding="utf-8")
@@ -38,10 +38,13 @@ class WindowsReleasePackagingContractTest(unittest.TestCase):
             'collect_submodules("win32com")',
             '"xlwings._xlwindows"',
             "console=False",
-            "coll = COLLECT(",
+            "    a.binaries,\n    a.datas,\n",
         ):
             with self.subTest(contract=contract):
                 self.assertIn(contract, spec)
+        for onedir_marker in ("COLLECT(", "exclude_binaries=True", "contents_directory"):
+            with self.subTest(onedir_marker=onedir_marker):
+                self.assertNotIn(onedir_marker, spec)
 
     def test_release_requirements_are_exactly_pinned(self) -> None:
         requirements = (
@@ -81,21 +84,23 @@ class WindowsReleasePackagingContractTest(unittest.TestCase):
             script,
         )
 
-    def test_dependency_pem_files_are_not_rejected_from_internal_bundle(self) -> None:
+    def test_build_script_ships_only_onefile_exe_and_checksum(self) -> None:
         script = (
             REPOSITORY_ROOT / "scripts" / "build_windows_release.ps1"
         ).read_text(encoding="utf-8")
-        sample_filter = script.split("function Copy-OfflineSample", 1)[1].split(
-            "function Assert-PortableContents", 1
-        )[0]
-        portable_validation = script.split(
-            "function Assert-PortableContents", 1
-        )[1].split("function Build-Application", 1)[0]
 
-        self.assertIn('".pem"', sample_filter)
-        self.assertNotIn('".pem"', portable_validation)
-        self.assertIn('$_.Name -eq ".DS_Store"', portable_validation)
-        self.assertIn('$_.Name.StartsWith(".env"', portable_validation)
+        self.assertIn(
+            '$Executable = Join-Path $PyInstallerDistRoot "CodebeamerAutomationSuite.exe"',
+            script,
+        )
+        self.assertIn(
+            '"Codebeamer-Automation-Suite-$effectiveArtifactVersion-windows-x64.exe"',
+            script,
+        )
+        self.assertIn('"$checksum  $exeName"', script)
+        for removed in ("Compress-Archive", "_internal", "README-WINDOWS", "Copy-OfflineSample"):
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, script)
 
     def test_release_job_only_publishes_on_tag_push(self) -> None:
         workflow = (
@@ -119,7 +124,11 @@ class WindowsReleasePackagingContractTest(unittest.TestCase):
         self.assertNotIn("    if:", build_header)
         self.assertIn("    needs: lint\n", build_header)
         self.assertIn("retention-days: 7", build_job)
+        self.assertIn("release-artifacts/*.exe", build_job)
         self.assertIn("release-artifacts/SHA256SUMS.txt", build_job)
+        self.assertNotIn(".zip", workflow)
+        self.assertIn('from PyInstaller.archive.readers import CArchiveReader', build_job)
+        self.assertIn('archive.extract("VERSION")', build_job)
         self.assertIn("needs: [build, test]", workflow)
 
     def test_concurrency_splits_main_pushes_by_sha(self) -> None:
@@ -169,10 +178,10 @@ class WindowsReleasePackagingContractTest(unittest.TestCase):
         self.assertNotIn("releases/tags/$tag", workflow)
         self.assertLess(
             workflow.index("- name: Create or resume draft release"),
-            workflow.index("- name: Attest portable ZIP provenance"),
+            workflow.index("- name: Attest release EXE provenance"),
         )
         self.assertLess(
-            workflow.index("- name: Attest portable ZIP provenance"),
+            workflow.index("- name: Attest release EXE provenance"),
             workflow.index("- name: Upload assets and publish draft release"),
         )
 
