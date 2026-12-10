@@ -17,6 +17,7 @@ from src.gui.tracker_baseline_export_dialog import BaselineExportFieldDialog
 from src.gui.tracker_hierarchy_export_dialog import TrackerHierarchyExportFieldDialog
 from src.gui.tracker_query_models import TrackerItemSummary
 from src.gui.tracker_workspace import CHILDREN_LOADED_ROLE
+from src.gui.tracker_workspace_support import BASELINE_COMPARISON_ROLE
 from tests.gui_widget_cleanup import tearDownModule  # noqa: F401
 from tests.tracker_workspace_fixtures import TrackerWorkspaceTestCase
 from tests.tracker_workspace_fixtures import _DeferredTask
@@ -643,6 +644,69 @@ class TrackerWorkspaceBaselineTest(TrackerWorkspaceTestCase):
             self.page.baseline_workspace.baseline_result_table.item(deleted_row, 3).text(), "—"
         )
 
+    def test_excluded_fields_change_result_kind_and_are_saved(self) -> None:
+        self.page.activate()
+        result = compare_tracker_items(
+            (
+                TrackerItemSummary.from_raw(
+                    {"id": 9001001, "name": "Same", "description": "old"}
+                ),
+                TrackerItemSummary.from_raw(
+                    {"id": 9001002, "name": "Earlier", "description": "old"}
+                ),
+            ),
+            (
+                TrackerItemSummary.from_raw(
+                    {"id": 9001001, "name": "Same", "description": "new"}
+                ),
+                TrackerItemSummary.from_raw(
+                    {"id": 9001002, "name": "Current", "description": "new"}
+                ),
+            ),
+            before_source=BaselineComparisonSource(11),
+            after_source=BaselineComparisonSource(None),
+        )
+        workspace = self.page.baseline_workspace
+        table = workspace.baseline_result_table
+        saved: list[list[str]] = []
+        workspace._excluded_fields_saver = saved.append
+        workspace._baseline_comparison_result = result
+        workspace._populate_baseline_field_filter(result)
+        workspace._render_baseline_comparison_results()
+
+        def shown() -> dict[int, tuple[BaselineComparisonKind, str]]:
+            rows = {}
+            for row in range(table.rowCount()):
+                comparison = table.item(row, 1).data(BASELINE_COMPARISON_ROLE)
+                rows[comparison.item_id] = (comparison.kind, table.item(row, 3).text())
+            return rows
+
+        self.assertEqual(workspace.baseline_excluded_fields_button.text(), "제외 필드")
+        self.assertEqual(shown()[9001001], (BaselineComparisonKind.CHANGED, "1"))
+
+        action = next(
+            action
+            for action in workspace.baseline_excluded_fields_menu.actions()
+            if action.data() == "description"
+        )
+        action.trigger()
+
+        # description만 달라진 아이템은 변경 없음, 이름도 달라진 아이템은 그대로 변경이다.
+        self.assertEqual(shown()[9001001], (BaselineComparisonKind.UNCHANGED, "0"))
+        self.assertEqual(shown()[9001002], (BaselineComparisonKind.CHANGED, "1"))
+        self.assertEqual(workspace.baseline_excluded_fields_button.text(), "제외 필드 1개")
+        self.assertEqual(saved, [["description"]])
+        self.assertIs(workspace._baseline_comparison_result, result)
+        self.assertEqual(
+            [item.kind for item in workspace._filtered_baseline_comparisons()],
+            [BaselineComparisonKind.UNCHANGED, BaselineComparisonKind.CHANGED],
+        )
+
+        action.trigger()
+
+        self.assertEqual(shown()[9001001], (BaselineComparisonKind.CHANGED, "1"))
+        self.assertEqual(saved[-1], [])
+
     def test_baseline_field_filter_ands_with_kind_and_search_without_server_calls(self) -> None:
         self.page.activate()
         result = compare_tracker_items(
@@ -831,6 +895,96 @@ class TrackerWorkspaceBaselineTest(TrackerWorkspaceTestCase):
         self.assertEqual(panel.reload_roots_button.text(), "현재 계층 다시 불러오기")
         # Baseline 목록은 남겨 다시 고를 수 있다.
         self.assertGreater(panel.hierarchy_source_combo.findData(24681001), 0)
+
+    def _search_result_ids(self) -> set[int]:
+        table = self.page.search_panel.search_table
+        return {int(table.item(row, 1).text()) for row in range(table.rowCount())}
+
+    def test_search_in_baseline_finds_past_values_and_opens_read_only_detail(self) -> None:
+        """검색 탭에서 Baseline을 고르면 계층과 같은 시점에서 찾고, 결과는 그 시점 상세로 연다."""
+        self.page.activate()
+        search = self.page.search_panel
+        baseline_id = 24681001
+        self.assertEqual(search.search_source_combo.count(), 2)
+
+        search.search_source_combo.setCurrentIndex(search.search_source_combo.findData(baseline_id))
+        self._app.processEvents()
+
+        self.assertEqual(self.page.hierarchy_panel.selected_baseline_id(), baseline_id)
+        self.assertTrue(search.selection_host.isHidden())
+        self.assertTrue(search.search_table.isColumnHidden(0))
+        self.assertFalse(search.bulk_update_button.isEnabled())
+
+        # 현재 이름으로는 두 개지만 Baseline 시점에는 하나만 이 이름을 가졌다.
+        search.search_text_input.setText("Steering")
+        search._run_search()
+
+        self.assertEqual(self._search_result_ids(), {9001003})
+        self.assertEqual(search.search_table.item(0, 2).text(), "Steering system baseline")
+        self.assertIn("시점: Offline Requirements Baseline", search.search_scope_label.text())
+        self.assertIn("Baseline 시점", self.page.workspace_status_label.text())
+        self.assertEqual(search._last_search_query.baseline_id, baseline_id)
+
+        search.search_table.selectRow(0)
+        self._app.processEvents()
+
+        self.assertEqual(self.page.detail_panel.baseline_id, baseline_id)
+        self.assertIn("읽기 전용", self.page.detail_panel.detail_warning.text())
+        self.assertFalse(
+            self.page.detail_panel.detail_tabs.isTabEnabled(self.page.detail_panel.editor_tab_index)
+        )
+
+    def test_changing_point_in_time_clears_search_results(self) -> None:
+        """조회 기준을 어느 탭에서 바꾸든 다른 시점 결과는 표에 남지 않는다."""
+        self.page.activate()
+        search = self.page.search_panel
+        hierarchy = self.page.hierarchy_panel
+        search.search_text_input.setText("Steering")
+        search._run_search()
+        self.assertEqual(self._search_result_ids(), {9001003, 9001004})
+
+        hierarchy.hierarchy_source_combo.setCurrentIndex(
+            hierarchy.hierarchy_source_combo.findData(24681001)
+        )
+        self._app.processEvents()
+
+        self.assertEqual(search.search_source_combo.currentData(), 24681001)
+        self.assertEqual(search.search_table.rowCount(), 0)
+        self.assertIsNone(search._last_search_query)
+
+        search._run_search()
+        self.assertEqual(self._search_result_ids(), {9001003})
+        # Baseline 목록을 다시 받아도 같은 시점이면 결과를 지우지 않는다.
+        self.page._refresh_baseline_comparison()
+        self._app.processEvents()
+        self.assertEqual(self._search_result_ids(), {9001003})
+
+        search.search_source_combo.setCurrentIndex(0)
+        self._app.processEvents()
+
+        self.assertIsNone(hierarchy.selected_baseline_id())
+        self.assertEqual(search.search_table.rowCount(), 0)
+        self.assertFalse(search.selection_host.isHidden())
+        self.assertFalse(search.search_table.isColumnHidden(0))
+
+    def test_late_search_from_other_point_in_time_is_not_shown(self) -> None:
+        self.page.activate()
+        search = self.page.search_panel
+        tasks: list[_DeferredTask] = []
+        self.page.synchronous = False
+        self.page.task_factory = lambda operation: tasks.append(
+            _DeferredTask(operation)
+        ) or tasks[-1]
+        search.search_text_input.setText("Steering")
+        search._run_search()
+
+        search.search_source_combo.setCurrentIndex(search.search_source_combo.findData(24681001))
+        for task in tasks:
+            task.finish()
+        self._app.processEvents()
+
+        self.assertEqual(search.search_table.rowCount(), 0)
+        self.assertIsNone(search._result_baseline_id)
 
 
 if __name__ == "__main__":

@@ -218,6 +218,7 @@ def create_baseline_comparison_workbook(
     reference_label: str,
     comparison_label: str,
     selected_field_keys: tuple[str, ...] | list[str],
+    selected_changes_only: bool = False,
     generated_at: datetime | None = None,
 ) -> tuple[Workbook, BaselineExportSummary]:
     fields_by_key = {field.field_key: field for field in baseline_export_fields(result)}
@@ -243,12 +244,22 @@ def create_baseline_comparison_workbook(
     generated = generated_at or datetime.now().astimezone()
 
     filtered_items = tuple(result.items)
-    counts = _selected_counts(filtered_items, selected_fields)
+    # None이면 선택 필드와 무관하게 아이템 자체의 비교 결과를 쓴다.
+    kind_keys = (
+        {field.field_key for field in selected_fields}
+        if selected_changes_only
+        else None
+    )
+    counts = {
+        kind: sum(_selected_item_kind(item, kind_keys) == kind for item in filtered_items)
+        for kind in BaselineComparisonKind
+    }
     long_values = _LongValueCollector()
     data_row_count = _populate_comparison_sheet(
         comparison_sheet,
         items=filtered_items,
         selected_fields=selected_fields,
+        kind_keys=kind_keys,
         reference_label=reference_label,
         comparison_label=comparison_label,
         long_values=long_values,
@@ -272,6 +283,7 @@ def create_baseline_comparison_workbook(
         counts=counts,
         long_value_count=long_values.value_count,
         long_value_part_count=long_values.data_row_count,
+        selected_changes_only=selected_changes_only,
     )
     workbook.properties.title = "Codebeamer Baseline 비교 결과"
     workbook.properties.subject = str(tracker_name or "Tracker")
@@ -293,6 +305,7 @@ def export_baseline_comparison_xlsx(
     reference_label: str,
     comparison_label: str,
     selected_field_keys: tuple[str, ...] | list[str],
+    selected_changes_only: bool = False,
 ) -> BaselineExportSummary:
     path = Path(output_path).expanduser()
     if path.suffix.casefold() != ".xlsx":
@@ -304,6 +317,7 @@ def export_baseline_comparison_xlsx(
         reference_label=reference_label,
         comparison_label=comparison_label,
         selected_field_keys=selected_field_keys,
+        selected_changes_only=selected_changes_only,
     )
     temporary_path: Path | None = None
     try:
@@ -346,9 +360,12 @@ def _merge_columns(
 
 def _selected_item_kind(
     item: TrackerItemComparison,
-    selected_keys: set[str],
+    selected_keys: set[str] | None,
 ) -> BaselineComparisonKind:
-    if item.kind in {BaselineComparisonKind.ADDED, BaselineComparisonKind.REMOVED}:
+    if selected_keys is None or item.kind in {
+        BaselineComparisonKind.ADDED,
+        BaselineComparisonKind.REMOVED,
+    }:
         return item.kind
     return (
         BaselineComparisonKind.CHANGED
@@ -358,17 +375,6 @@ def _selected_item_kind(
         )
         else BaselineComparisonKind.UNCHANGED
     )
-
-
-def _selected_counts(
-    items: tuple[TrackerItemComparison, ...],
-    fields: tuple[BaselineExportField, ...],
-) -> dict[BaselineComparisonKind, int]:
-    selected_keys = {field.field_key for field in fields}
-    return {
-        kind: sum(_selected_item_kind(item, selected_keys) == kind for item in items)
-        for kind in BaselineComparisonKind
-    }
 
 
 def _populate_summary_sheet(
@@ -383,6 +389,7 @@ def _populate_summary_sheet(
     counts: dict[BaselineComparisonKind, int],
     long_value_count: int,
     long_value_part_count: int,
+    selected_changes_only: bool,
 ) -> None:
     sheet["A1"] = "Baseline 비교 내보내기"
     sheet["A1"].font = Font(
@@ -419,6 +426,10 @@ def _populate_summary_sheet(
                 if long_value_count
                 else "없음"
             ),
+        ),
+        (
+            "결과 판정",
+            "선택 필드의 변경점만" if selected_changes_only else "아이템 전체 필드",
         ),
     )
     for row_index, (label, value) in enumerate(rows, start=3):
@@ -459,6 +470,7 @@ def _populate_comparison_sheet(
     *,
     items: tuple[TrackerItemComparison, ...],
     selected_fields: tuple[BaselineExportField, ...],
+    kind_keys: set[str] | None,
     reference_label: str,
     comparison_label: str,
     long_values: _LongValueCollector,
@@ -500,7 +512,6 @@ def _populate_comparison_sheet(
             cell.alignment = CENTER_WRAP
             cell.border = THIN_BORDER
 
-    selected_keys = {field.field_key for field in selected_fields}
     row_index = 3
     for item in items:
         difference_by_key = {field.field_key: field for field in item.fields}
@@ -511,7 +522,7 @@ def _populate_comparison_sheet(
             )
         start_row = row_index
         end_row = row_index + row_count - 1
-        kind = _selected_item_kind(item, selected_keys)
+        kind = _selected_item_kind(item, kind_keys)
         _merge_item_value(sheet, start_row, end_row, 1, _KIND_LABELS[kind])
         _merge_item_value(sheet, start_row, end_row, 2, item.item_id)
         reference_name = item.reference.name if item.reference is not None else ""

@@ -153,6 +153,8 @@ class TrackerWorkspacePage(QWidget):
         bulk_request_provider: Callable[..., BulkUpdateRequest | None] | None = None,
         recent_trackers: Sequence[dict[str, int]] = (),
         recent_trackers_saver: Callable[[list[dict[str, int]]], None] | None = None,
+        baseline_excluded_fields: Sequence[str] = (),
+        baseline_excluded_fields_saver: Callable[[list[str]], None] | None = None,
         favorites_loader: Callable[[], object] | None = None,
         favorites_saver: Callable[[str, WorkspaceFavorites], None] | None = None,
         busy_started: Callable[[str], object] | None = None,
@@ -184,6 +186,8 @@ class TrackerWorkspacePage(QWidget):
         # 최근에 연 트래커. 최근 것이 앞이고 {"project_id", "tracker_id"} 모양이다.
         self._recent_trackers = [dict(entry) for entry in recent_trackers]
         self.recent_trackers_saver = recent_trackers_saver
+        self._baseline_excluded_fields = tuple(baseline_excluded_fields)
+        self._baseline_excluded_fields_saver = baseline_excluded_fields_saver
         # 서버·사용자별 즐겨찾기. 시작할 때와 설정을 적용할 때 읽고, 바꿀 때마다 저장한다.
         self.favorites_loader = favorites_loader
         self.favorites_saver = favorites_saver
@@ -485,6 +489,8 @@ class TrackerWorkspacePage(QWidget):
             settings_provider=self.settings_provider,
             service=self.service,
             context_service=self.context_service,
+            excluded_fields=self._baseline_excluded_fields,
+            excluded_fields_saver=self._baseline_excluded_fields_saver,
         )
 
     def _reset_baseline_state(self, message: str) -> None:
@@ -504,6 +510,7 @@ class TrackerWorkspacePage(QWidget):
             set_workspace_status=self._set_workspace_status,
             open_baseline_comparison=self._open_baseline_comparison,
             selected_hierarchy_baseline_id=self.hierarchy_panel.selected_baseline_id,
+            select_source=self.hierarchy_panel.select_source,
             current_tracker=lambda: self._current_tracker,
             current_project=lambda: self._current_project,
             detail_panel=lambda: self.detail_panel,

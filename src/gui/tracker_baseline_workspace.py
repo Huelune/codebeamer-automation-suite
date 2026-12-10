@@ -11,6 +11,7 @@ Baseline 두 개를 골라 비교하고, 결과 표를 걸러 보고, Excel 로 
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 
 
@@ -26,11 +27,13 @@ try:
     from PySide6.QtWidgets import QHeaderView
     from PySide6.QtWidgets import QLabel
     from PySide6.QtWidgets import QLineEdit
+    from PySide6.QtWidgets import QMenu
     from PySide6.QtWidgets import QMessageBox
     from PySide6.QtWidgets import QPushButton
     from PySide6.QtWidgets import QSplitter
     from PySide6.QtWidgets import QTableWidget
     from PySide6.QtWidgets import QTabWidget
+    from PySide6.QtWidgets import QToolButton
     from PySide6.QtWidgets import QTreeWidgetItem
     from PySide6.QtWidgets import QVBoxLayout
     from PySide6.QtWidgets import QWidget
@@ -40,6 +43,7 @@ except ImportError as exc:  # pragma: no cover - GUI dependency guard
 
 
 from collections.abc import Callable
+from collections.abc import Sequence
 from typing import Any
 
 from .activity_history import ActivityOperation
@@ -51,6 +55,7 @@ from .tracker_baseline_compare import BaselineComparisonResult
 from .tracker_baseline_compare import BaselineComparisonSource
 from .tracker_baseline_compare import TrackerBaseline
 from .tracker_baseline_compare import TrackerItemComparison
+from .tracker_baseline_compare import exclude_fields_from_result
 from .tracker_baseline_export import baseline_export_fields
 from .tracker_baseline_export import export_baseline_comparison_xlsx
 from .tracker_baseline_export_dialog import BaselineExportFieldDialog
@@ -103,6 +108,8 @@ class BaselineWorkspacePanel(QWidget):
         settings_provider: Callable[[], GuiSettings],
         service: Any,
         context_service: Any,
+        excluded_fields: Sequence[str] = (),
+        excluded_fields_saver: Callable[[list[str]], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._host = host
@@ -116,6 +123,9 @@ class BaselineWorkspacePanel(QWidget):
         self._baseline_comparison_cache_key: tuple[Any, ...] | None = None
         self._baseline_comparison_loading_key: tuple[Any, ...] | None = None
         self._baseline_export_in_progress = False
+        # 변경 판정에서 뺄 필드 key. 지금 트래커에 없는 key도 지우지 않고 들고 있는다.
+        self._baseline_excluded_fields = set(excluded_fields)
+        self._excluded_fields_saver = excluded_fields_saver
 
         self.setObjectName("tracker_baseline_comparison_page")
         layout = QVBoxLayout(self)
@@ -167,6 +177,21 @@ class BaselineWorkspacePanel(QWidget):
             self._render_baseline_comparison_results
         )
         filter_row.addWidget(self.baseline_field_filter)
+        self.baseline_excluded_fields_button = QToolButton(results_tab)
+        self.baseline_excluded_fields_button.setObjectName("baseline_excluded_fields_button")
+        self.baseline_excluded_fields_button.setToolTip(
+            "체크한 필드만 달라진 아이템은 '변경 없음'으로 봅니다. Excel 내보내기에도 반영됩니다."
+        )
+        self.baseline_excluded_fields_button.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+        self.baseline_excluded_fields_menu = QMenu(self.baseline_excluded_fields_button)
+        self.baseline_excluded_fields_menu.triggered.connect(
+            self._on_baseline_excluded_field_toggled
+        )
+        self.baseline_excluded_fields_button.setMenu(self.baseline_excluded_fields_menu)
+        filter_row.addWidget(self.baseline_excluded_fields_button)
+        self._populate_baseline_excluded_fields_menu(())
         self.baseline_result_search = QLineEdit(results_tab)
         self.baseline_result_search.setObjectName("baseline_result_search")
         self.baseline_result_search.setPlaceholderText("ID 또는 아이템명 검색")
@@ -365,8 +390,53 @@ class BaselineWorkspacePanel(QWidget):
         self._baseline_selected_item_id = int(comparison.item_id)
         self.baseline_comparison_panel.select_item(comparison.item_id)
 
-    def _render_baseline_comparison_results(self, *_args) -> None:
+    def _effective_baseline_result(self) -> BaselineComparisonResult | None:
+        """제외 필드를 반영한 비교 결과. 표, 상세, 내보내기가 모두 이것을 쓴다."""
         result = self._baseline_comparison_result
+        if result is None:
+            return None
+        return exclude_fields_from_result(result, self._baseline_excluded_fields)
+
+    def _populate_baseline_excluded_fields_menu(self, fields: Sequence[Any]) -> None:
+        self.baseline_excluded_fields_menu.clear()
+        for field in fields:
+            action = self.baseline_excluded_fields_menu.addAction(field.label)
+            action.setData(field.field_key)
+            action.setCheckable(True)
+            action.setChecked(field.field_key in self._baseline_excluded_fields)
+        self.baseline_excluded_fields_button.setEnabled(bool(fields))
+        self._update_baseline_excluded_fields_text()
+
+    def _update_baseline_excluded_fields_text(self) -> None:
+        count = sum(
+            action.isChecked() for action in self.baseline_excluded_fields_menu.actions()
+        )
+        self.baseline_excluded_fields_button.setText(
+            f"제외 필드 {count}개" if count else "제외 필드"
+        )
+
+    def _on_baseline_excluded_field_toggled(self, action) -> None:
+        field_key = str(action.data() or "")
+        if action.isChecked():
+            self._baseline_excluded_fields.add(field_key)
+        else:
+            self._baseline_excluded_fields.discard(field_key)
+        self._update_baseline_excluded_fields_text()
+        if self._excluded_fields_saver is not None:
+            # 저장은 부가 기능이다. 실패해도 화면의 제외 선택은 그대로 적용한다.
+            with contextlib.suppress(Exception):
+                self._excluded_fields_saver(sorted(self._baseline_excluded_fields))
+        result = self._effective_baseline_result()
+        if result is None:
+            return
+        self.baseline_comparison_panel.set_result(
+            result,
+            selected_item_id=self._baseline_selected_item_id,
+        )
+        self._render_baseline_comparison_results()
+
+    def _render_baseline_comparison_results(self, *_args) -> None:
+        result = self._effective_baseline_result()
         self.baseline_result_table.setSortingEnabled(False)
         self.baseline_result_table.setRowCount(0)
         if result is None:
@@ -377,7 +447,10 @@ class BaselineWorkspacePanel(QWidget):
         palette = self.baseline_result_table.palette()
         base_color = palette.base().color()
         for row, comparison in enumerate(visible):
-            changed_count = sum(field.is_changed for field in comparison.fields)
+            changed_count = sum(
+                field.is_changed and field.field_key not in self._baseline_excluded_fields
+                for field in comparison.fields
+            )
             changed_count_text = (
                 "—"
                 if comparison.kind
@@ -420,7 +493,7 @@ class BaselineWorkspacePanel(QWidget):
         self,
         result: BaselineComparisonResult | None = None,
     ) -> tuple:
-        source = result or self._baseline_comparison_result
+        source = result or self._effective_baseline_result()
         if source is None:
             return ()
         kind_filter = str(self.baseline_result_filter.currentData() or "")
@@ -458,12 +531,14 @@ class BaselineWorkspacePanel(QWidget):
         selected_index = self.baseline_field_filter.findData(selected_key)
         self.baseline_field_filter.setCurrentIndex(max(selected_index, 0))
         self.baseline_field_filter.blockSignals(False)
+        self._populate_baseline_excluded_fields_menu(fields)
 
     def reset_field_filter(self) -> None:
         self.baseline_field_filter.blockSignals(True)
         self.baseline_field_filter.clear()
         self.baseline_field_filter.addItem("전체 변경 필드", "")
         self.baseline_field_filter.blockSignals(False)
+        self._populate_baseline_excluded_fields_menu(())
 
     def _baseline_comparison_key(
         self,
@@ -564,7 +639,7 @@ class BaselineWorkspacePanel(QWidget):
             if result is not None:
                 self._populate_baseline_field_filter(result)
                 self.baseline_comparison_panel.set_result(
-                    result,
+                    exclude_fields_from_result(result, self._baseline_excluded_fields),
                     selected_item_id=self._baseline_selected_item_id,
                 )
                 self._render_baseline_comparison_results()
@@ -591,7 +666,7 @@ class BaselineWorkspacePanel(QWidget):
             self._baseline_comparison_cache_key = key
             self._populate_baseline_field_filter(result)
             self.baseline_comparison_panel.set_result(
-                result,
+                exclude_fields_from_result(result, self._baseline_excluded_fields),
                 selected_item_id=self._baseline_selected_item_id,
             )
             self._render_baseline_comparison_results()
@@ -624,7 +699,7 @@ class BaselineWorkspacePanel(QWidget):
     def _export_baseline_comparison(self) -> None:
         if self._baseline_export_in_progress:
             return
-        result = self._baseline_comparison_result
+        result = self._effective_baseline_result()
         tracker = self._host.current_tracker()
         export_key = self._baseline_comparison_cache_key
         if result is None or tracker is None or export_key is None:
@@ -650,6 +725,7 @@ class BaselineWorkspacePanel(QWidget):
         if field_dialog.exec() != QDialog.DialogCode.Accepted:
             return
         selected_keys = field_dialog.selected_field_keys()
+        selected_changes_only = field_dialog.selected_changes_only()
         default_name = f"baseline_comparison_{tracker.tracker_id}.xlsx"
         output_path, _selected_filter = QFileDialog.getSaveFileName(
             self,
@@ -670,6 +746,7 @@ class BaselineWorkspacePanel(QWidget):
                 reference_label=reference_label,
                 comparison_label=comparison_label,
                 selected_field_keys=selected_keys,
+                selected_changes_only=selected_changes_only,
             )
 
         def failed(exc: Exception) -> None:

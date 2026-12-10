@@ -135,12 +135,14 @@ class GuiSettingsCenterTest(unittest.TestCase):
             page = SettingsCenterPage(store)
             favorites = WorkspaceFavorites().with_item(FavoriteItem(9001002, "Brake"))
             store.save_workspace_recent_trackers([{"project_id": 1, "tracker_id": 11}])
+            store.save_workspace_baseline_excluded_fields(["children"])
             store.save_workspace_favorites("test-mode", favorites)
 
             page.theme_combo.setCurrentIndex(1)
             self.assertTrue(page.save_changes(), page.status_label.text())
 
             saved = store.load_app_settings()
+            self.assertEqual(saved.workspace_baseline_excluded_fields, ["children"])
             self.assertEqual(saved.workspace_recent_trackers, [{"project_id": 1, "tracker_id": 11}])
             self.assertEqual(saved.workspace_favorites, {"test-mode": favorites.to_payload()})
 

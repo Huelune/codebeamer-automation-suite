@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -92,6 +94,64 @@ class WikiContentViewTest(unittest.TestCase):
             self.view.document().size().width(),
             self.view.viewport().width() + 1,
         )
+
+    def test_export_pdf_writes_a_file_and_leaves_the_view_untouched(self) -> None:
+        self.view.add_attachment_resource(
+            AttachmentResource(self.key, "image/png", png_bytes(1600, 400))
+        )
+        self._app.processEvents()
+        text_before = self.view.toPlainText()
+        sizes_before = self._image_sizes()
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "description.pdf")
+
+        self.view.export_pdf(path, "#1 <제목>")
+
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(5), b"%PDF-")
+        # 머리말과 용지 폭 맞춤은 복사한 문서에만 들어간다.
+        self.assertEqual(self.view.toPlainText(), text_before)
+        self.assertEqual(self._image_sizes(), sizes_before)
+
+    def _image_sizes(self) -> list[tuple[int, int]]:
+        sizes = []
+        block = self.view.document().begin()
+        while block.isValid():
+            iterator = block.begin()
+            while not iterator.atEnd():
+                char_format = iterator.fragment().charFormat()
+                if char_format.isImageFormat():
+                    image_format = char_format.toImageFormat()
+                    sizes.append((round(image_format.width()), round(image_format.height())))
+                iterator += 1
+            block = block.next()
+        return sizes
+
+    def test_resized_image_keeps_its_width_until_the_view_is_narrower(self) -> None:
+        """편집기에서 줄인 그림은 그 폭으로 그리고, 칸이 더 좁을 때만 칸에 맞춘다."""
+        self.view.setHtml(
+            codebeamer_wiki_to_html(
+                f"[{{Image wiki='[!{IMAGE_NAME}#{IMAGE_HASH}!]' style='width: 150px;'}}]"
+            )
+        )
+        # 받기 전 자리 표시를 정한 폭으로 늘리면 글자가 커지므로 원래 크기로 그린다.
+        self.assertEqual(self._image_sizes(), [(0, 0)])
+
+        self.view.add_attachment_resource(
+            AttachmentResource(self.key, "image/png", png_bytes(300, 200))
+        )
+        self.assertEqual(self._image_sizes(), [(150, 100)])
+
+        self.view.resize(110, 420)
+        self._app.processEvents()
+        limit = self.view._image_width_limit()
+        self.assertLess(limit, 150)
+        self.assertEqual(self._image_sizes()[0][0], limit)
+
+        self.view.resize(520, 420)
+        self._app.processEvents()
+        self.assertEqual(self._image_sizes(), [(150, 100)])
 
     def test_image_survives_rerendering_the_same_html(self) -> None:
         """원문 보기에서 렌더링 보기로 돌아와도 받은 그림을 다시 받지 않는다."""
