@@ -60,11 +60,26 @@ GUI 경로의 호출 순서:
   payload를 만들고 `PUT /v3/items/{id}`로 보냅니다. custom field는 `fieldId`(없으면 이름) 기준으로
   해당 field만 교체하고 나머지는 기존 값을 유지합니다.
 - 조회한 아이템의 tracker가 현재 선택한 tracker와 다르면 `UPDATE_ITEM_TRACKER_MISMATCH`로 막습니다.
-- 검증 단계와 파일 준비 단계에서는 기존 아이템을 조회하지 않습니다. 따라서 조회 실패
+- 검증 단계와 파일 준비 단계에서는 수정 대상 아이템을 조회하지 않습니다. 따라서 조회 실패
   (`UPDATE_ITEM_FETCH_FAILED`)와 tracker 불일치는 실제 업로드 단계에서 실패로 드러납니다.
+  아래 `parent` 열의 목적지 아이템은 이와 달리 payload를 만들 때 조회합니다.
 - `upsert`에서 같은 계층 안에 새로 만드는 조상 아래에 있는 수정 행은
   `UPSERT_UPDATE_WITH_NEW_ANCESTOR`로 막습니다.
 - 테스트 모드(오프라인)에서는 `update`·`upsert` 실행을 거부합니다.
+
+### 새 최상위 행의 목적지: `parent` 열
+
+- `create`·`upsert`에서 Excel `parent` 열에 기존 item id를 적으면, 새로 만드는 최상위 행을 그 아이템
+  아래에 만듭니다. 열은 `id` 열과 같은 규칙으로 찾습니다(이름이 정확히 `parent`인 열 우선, 없으면
+  대소문자만 다른 열). `update`에서는 이 열을 보지 않습니다.
+- 값 규칙은 `id` 열과 같습니다. 숫자로 해석할 수 없으면 `PARENT_ITEM_ID_INVALID`입니다.
+- payload를 만들 때 목적지를 `GET /v3/items/{id}`로 조회합니다. 조회 실패는 `PARENT_ITEM_FETCH_FAILED`,
+  선택한 tracker의 아이템이 아니면 `PARENT_ITEM_TRACKER_MISMATCH`로 그 행을 검증에서 막습니다.
+  같은 목적지는 한 번만 조회하고, 수정 대상 cache에는 넣지 않습니다.
+- 수정 행과 하위 행(Excel 계층에 상위 행이 있는 행)의 `parent` 값은 쓰지 않습니다. 막지 않고 검증 화면에
+  안내 한 줄을 띄웁니다. 수정 행은 기존 위치를 유지하고, 하위 행은 Excel의 상위 행 아래에 만듭니다.
+- 검증 화면에서 내보내는 `create`·`upsert` 업로드 템플릿에는 요약 열 앞에 `parent` 열이 있고, 사용 안내
+  시트에 입력 방법이 있습니다. `update` 템플릿에는 넣지 않습니다.
 
 ### 필드별 생성/수정 범위
 
@@ -81,6 +96,8 @@ GUI 경로의 호출 순서:
 - 헤더 행 번호와 summary 열 이름은 화면에서 정합니다. summary 열이 없으면 오류입니다.
 - 모든 칸이 빈 행은 건너뜁니다. 각 행에 실제 Excel 행 번호 `_excel_row`와 들여쓰기 `_summary_indent`를
   붙입니다.
+- 셀 안의 CR은 Excel이 `_x000D_`로 적어 두고 `openpyxl`은 그 글자를 그대로 돌려줍니다. 행을 정리할 때
+  이를 되돌리고, CRLF·CR을 Excel에서 Alt+Enter로 넣는 줄바꿈(LF)으로 맞춥니다.
 - 들여쓰기 판단 순서: 셀 서식의 indent → Excel `IndentLevel` → summary 문자열 앞 공백 수 ÷ 4.
 
 ### 멀티라인 병합 (`src/hierarchy_processor.py`)
@@ -104,7 +121,8 @@ GUI 경로의 호출 순서:
 ### 루트(상단) 항목 (`src/gui/root_item_service.py`)
 
 - 생성이 가능한 모드에서만 씁니다. 파일 단위(파일명 또는 파일명 정규식)와 열 값 기준 그룹 단위가 있습니다.
-- 최상위 생성 행만 루트 항목 아래로 들어갑니다. `upsert`의 수정 행은 기존 위치를 유지합니다.
+- 최상위 생성 행만 루트 항목 아래로 들어갑니다. `upsert`의 수정 행은 기존 위치를 유지하고, `parent` 열로
+  목적지를 정한 행은 루트 항목이 아니라 그 목적지 아래에 만듭니다.
 - 루트 설정에 차단 이슈가 있거나 정규식 오류가 있으면 그 파일의 업로드 준비가 실패합니다.
 
 ## 4. 필드 매핑과 값 변환
@@ -117,8 +135,9 @@ GUI 경로의 호출 순서:
   - 사용자: 이름 조회 후, 숫자면 id 조회로 대체
   - `MemberField`: USER/ROLE/GROUP 이름 매칭, 여러 후보면 모호함으로 실패
   - `TrackerItemChoiceField`·`subjects`: 정규식으로 id만 추출(이름 조회는 꺼 둠)
-  - TableField: `TableFieldValue` 구조를 그대로 유지. 수정 행에서 한 표의 일부 열만 보내면
-    `TABLE_FIELD_PARTIAL_UPDATE`로 막습니다(표 전체가 바뀌기 때문).
+  - TableField: `TableFieldValue` 구조를 그대로 유지. 수정은 기존 표를 통째로 바꿉니다. 수정 범위에
+    한 표의 일부 열만 매핑하면 막지 않고 그대로 보내며, 매핑하지 않은 열이 빈칸이 된다는 안내를 검증
+    화면에 표마다 한 줄 띄웁니다. 표 칸이 모두 빈 행과 표 열을 매핑하지 않은 경우는 기존 표를 그대로 둡니다.
   - 날짜: `src/models/common.py`의 서버 형식 변환을 씁니다. datetime·date와 `YYYY-MM-DD`
     (`/`, `.` 구분, 시각 포함) 문자열만 받고, 일·월 순서가 모호한 문자열과 숫자는 오류로 막습니다.
 - 행 값이 없는 필드에는 기본값을 보충합니다. 기본값도 생성/수정 범위를 따릅니다.
@@ -135,10 +154,12 @@ GUI 경로의 호출 순서:
   `FIELD_UNSUPPORTED`, `LOOKUP_REQUIRED`, `OPTION_MAP_MISSING`, `OPTION_NOT_FOUND`,
   `OPTION_SOURCE_UNAVAILABLE`, `TRACKER_ITEM_REGEX_MISSING`
 - 사용자·멤버 조회 실패 계열 상태(`USER_NOT_FOUND`, `MEMBER_LOOKUP_AMBIGUOUS` 등)
-- payload 생성 실패 행이 하나라도 있음
+- payload 생성 실패 행이 하나라도 있음(`parent` 목적지 오류 `PARENT_ITEM_*` 포함)
 - 한 필드에 여러 열이 같은 작업으로 매핑됨
 - 수정 모드에서 여러 파일에 같은 id가 있음
 - 그 밖에 심각도 `오류`인 이슈
+
+쓰지 않는 `parent` 값과 표 일부 열 수정 안내는 업로드를 막지 않습니다.
 
 검증 단계는 사용자·멤버·그룹·role 조회 결과를 cache에 남겨 업로드 단계에서 다시 씁니다.
 
@@ -150,7 +171,7 @@ GUI 경로의 호출 순서:
 | --- | --- |
 | 생성 | `POST /v3/trackers/{trackerId}/items` (부모가 있으면 `parentItemId` query) |
 | 수정 | `PUT /v3/items/{itemId}` (기존 아이템을 읽어 병합한 전체 payload) |
-| 수정 전 조회 | `GET /v3/items/{itemId}` |
+| 수정 전 조회, `parent` 목적지 확인 | `GET /v3/items/{itemId}` |
 
 - 모든 요청은 rate limit(429 또는 rate limit 문구)일 때만 재시도합니다. 그 밖의 실패는 재시도하지
   않습니다. 재시도 간격 규칙은 조사 정리 문서에 있습니다.
@@ -168,8 +189,9 @@ GUI 경로의 호출 순서:
 
 1. 루트 항목: 명세 사이에 부모 키가 있으면 부모를 먼저 만들고, 부모를 만들 수 없는 명세는
    `UNRESOLVED_PARENT`로 남깁니다.
-2. 데이터 행: `payload_status`가 READY인 행만 대상입니다. 최상위 행은 루트 항목(없으면 tracker
-   최상위) 아래에, 하위 행은 부모 행이 만든 item id(`created_map`)를 `parentItemId`로 씁니다.
+2. 데이터 행: `payload_status`가 READY인 행만 대상입니다. 최상위 행은 `parent` 열의 목적지, 없으면
+   루트 항목, 그것도 없으면 tracker 최상위 아래에 만듭니다. 하위 행은 부모 행이 만든 item id
+   (`created_map`)를 `parentItemId`로 씁니다.
 3. 부모가 아직 없는 행은 건너뛰고, 진척이 없을 때까지 반복합니다. 끝까지 부모가 없는 행은
    `UNRESOLVED_PARENT`입니다.
 
@@ -235,7 +257,8 @@ Dry Run만 실행할 수 있습니다.
 | schema·매핑·option | `src/mapping_service.py`, `src/mapping_schema.py`, `src/mapping_option.py`, `src/mapping_reference.py` |
 | 사용자·멤버·tracker item 조회 | `src/wizard_user_lookup.py`, `src/wizard_tracker_lookup.py` |
 | 생성 payload·TableField | `src/wizard_item_builder.py`, `src/models/` |
-| 수정 대상 판정·병합 | `src/wizard_update_payload.py` |
+| 수정 대상 판정·병합, `parent` 목적지 | `src/wizard_update_payload.py` |
+| 업로드 템플릿 내보내기 | `src/gui/upload_workbook_tools.py` |
 | payload cache | `src/wizard_payload_cache.py` |
 | 업로드 실행·결과 저장 | `src/wizard_operations.py` |
 | HTTP·재시도 | `src/codebeamer_client.py` |
@@ -256,6 +279,7 @@ Dry Run만 실행할 수 있습니다.
 | GUI 검증·매핑 파이프라인 | `tests/test_gui_batch_validation.py`, `tests/test_gui_validation_pipeline.py`, `tests/test_gui_mapping_pipeline.py`, `tests/test_gui_validation_presenter.py` |
 | GUI 배치 업로드·재시도 | `tests/test_gui_batch_upload.py`, `tests/test_gui_batch_pipeline.py`, `tests/test_gui_window_upload_retry.py` |
 | 루트 항목 | `tests/test_gui_root_item_service.py`, `tests/test_gui_root_item_pipeline.py` |
+| 업로드 템플릿 | `tests/test_gui_upload_workbook_tools.py` |
 | 작업 스레드 | `tests/test_gui_worker_start_failures.py`, `tests/test_gui_worker_diagnostics.py` |
 | HTTP 재시도 | `tests/test_codebeamer_client_retry.py` |
 
@@ -264,6 +288,7 @@ Dry Run만 실행할 수 있습니다.
 이 문서를 쓰면서 실행하거나 실서버로 확인하지 않은 동작입니다.
 
 - 실서버에서의 실제 생성·수정 결과, 서버 응답 형식, rate limit 재시도 동작
+- `parent` 열로 정한 목적지 아래에 실서버가 실제로 만들어 주는지(`todo.md`에 확인 절이 있음)
 - 구형 Excel 형식(`xlwings` 경로)의 읽기와 들여쓰기 판단
 - `Status`를 생성 payload에 직접 넣을 때 workflow 전이 제약에 걸리는지(조사 정리 문서에 TODO로 남아 있음)
 - 수정 PUT에 기존 아이템 전체를 병합해 보낼 때 서버가 읽기 전용 속성을 어떻게 처리하는지
