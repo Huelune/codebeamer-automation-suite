@@ -118,6 +118,8 @@ class AppSettings:
     default_tracker_id: str = ""
     # 작업공간에서 연 트래커. 최근 것이 앞이고 업로드 기본값과 따로 둔다.
     workspace_recent_trackers: list[dict[str, int]] = field(default_factory=list)
+    # Baseline 비교에서 변경 판정에 넣지 않을 필드 key.
+    workspace_baseline_excluded_fields: list[str] = field(default_factory=list)
     # 작업공간 즐겨찾기. 서버·사용자 키마다 {"items": [...], "trackers": [...]}이고 설정 내보내기에 담는다.
     workspace_favorites: dict[str, dict[str, list[dict[str, Any]]]] = field(default_factory=dict)
     migrated_from_legacy: bool = False
@@ -233,6 +235,12 @@ def _normalized_recent_trackers(value: object) -> list[dict[str, int]]:
         seen.add(tracker_id)
         entries.append({"project_id": project_id, "tracker_id": tracker_id})
     return entries[:MAX_RECENT_TRACKERS]
+
+
+def _normalized_field_keys(value: object) -> list[str]:
+    """빈 값과 중복을 뺀 필드 key 목록."""
+    keys = (str(key).strip() for key in value if isinstance(key, str)) if isinstance(value, list) else ()
+    return list(dict.fromkeys(key for key in keys if key))
 
 
 def profile_validation_signature(profile: ConnectionProfile) -> str:
@@ -554,6 +562,11 @@ class GuiSettingsStore:
     def save_workspace_recent_trackers(self, entries: list[dict[str, int]]) -> None:
         app_settings = self.ensure_app_settings()
         app_settings.workspace_recent_trackers = _normalized_recent_trackers(entries)
+        self.save_app_settings(app_settings)
+
+    def save_workspace_baseline_excluded_fields(self, field_keys: list[str]) -> None:
+        app_settings = self.ensure_app_settings()
+        app_settings.workspace_baseline_excluded_fields = _normalized_field_keys(field_keys)
         self.save_app_settings(app_settings)
 
     def save_workspace_favorites(self, key: str, favorites: WorkspaceFavorites) -> None:
@@ -1079,6 +1092,9 @@ class GuiSettingsStore:
             workspace_recent_trackers=_normalized_recent_trackers(
                 settings.workspace_recent_trackers
             ),
+            workspace_baseline_excluded_fields=_normalized_field_keys(
+                settings.workspace_baseline_excluded_fields
+            ),
             workspace_favorites=normalized_favorites_by_server(settings.workspace_favorites),
             migrated_from_legacy=bool(settings.migrated_from_legacy),
         )
@@ -1139,6 +1155,7 @@ class GuiSettingsStore:
             "default_project_id": settings.default_project_id,
             "default_tracker_id": settings.default_tracker_id,
             "workspace_recent_trackers": settings.workspace_recent_trackers,
+            "workspace_baseline_excluded_fields": settings.workspace_baseline_excluded_fields,
             "workspace_favorites": settings.workspace_favorites,
             "migrated_from_legacy": settings.migrated_from_legacy,
         }
@@ -1231,6 +1248,9 @@ class GuiSettingsStore:
             default_tracker_id=str(payload.get("default_tracker_id") or ""),
             workspace_recent_trackers=_normalized_recent_trackers(
                 payload.get("workspace_recent_trackers")
+            ),
+            workspace_baseline_excluded_fields=_normalized_field_keys(
+                payload.get("workspace_baseline_excluded_fields")
             ),
             workspace_favorites=normalized_favorites_by_server(payload.get("workspace_favorites")),
             migrated_from_legacy=bool(payload.get("migrated_from_legacy", False)),

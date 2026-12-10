@@ -506,6 +506,7 @@ QWidget#busy_overlay {
     background: rgba(19, 38, 58, 0.22);
 }
 
+QDialog,
 QDialog#alert_dialog {
     background: #F4F7FB;
 }
@@ -1129,6 +1130,7 @@ QFrame#advanced_card {
     border: 1px solid #D3E7E9;
 }
 
+QDialog,
 QDialog#alert_dialog {
     background: #F2FBFC;
 }

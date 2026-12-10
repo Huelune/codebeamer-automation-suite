@@ -37,6 +37,30 @@ class GuiStylesTest(unittest.TestCase):
         self.assertIn("QFrame#activity_summary_card", stylesheet)
         self.assertIn("QDialog#activity_history_clear_dialog", stylesheet)
 
+    def test_every_dialog_keeps_light_background_on_dark_os_palette(self) -> None:
+        # 배경을 정하지 않으면 OS 어두운 모드에서 어두운 배경에 어두운 글자가 된다.
+        from PySide6.QtGui import QColor
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QDialog
+        from PySide6.QtWidgets import QMessageBox
+
+        app = QApplication.instance() or QApplication([])
+        old_palette, old_sheet = app.palette(), app.styleSheet()
+        dark = QPalette()
+        dark.setColor(QPalette.ColorRole.Window, QColor("#202020"))
+        app.setPalette(dark)
+        try:
+            for theme in ("kefico", "igloo"):
+                app.setStyleSheet(build_gui_stylesheet(theme))
+                for dialog in (QDialog(), QMessageBox()):
+                    dialog.resize(200, 100)
+                    color = dialog.grab().toImage().pixelColor(2, 2)
+                    self.assertGreater(color.lightness(), 200, (theme, type(dialog)))
+        finally:
+            app.setStyleSheet(old_sheet)
+            app.setPalette(old_palette)
+
     def test_build_gui_stylesheet_defaults_to_kefico_when_theme_is_invalid(self) -> None:
         default_stylesheet = build_gui_stylesheet(DEFAULT_GUI_THEME)
         invalid_stylesheet = build_gui_stylesheet("nope")

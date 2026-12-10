@@ -3,6 +3,7 @@ from __future__ import annotations
 
 try:
     from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QCheckBox
     from PySide6.QtWidgets import QDialog
     from PySide6.QtWidgets import QDialogButtonBox
     from PySide6.QtWidgets import QHBoxLayout
@@ -72,6 +73,14 @@ class BaselineExportFieldDialog(QDialog):
         selection_row.addWidget(clear)
         layout.addLayout(selection_row)
 
+        self.changes_only_check = QCheckBox("선택한 필드의 변경점만 보이기", self)
+        self.changes_only_check.setObjectName("baseline_export_changes_only")
+        self.changes_only_check.setToolTip(
+            "체크하면 선택한 필드에 변경이 없는 아이템은 '변경 없음'으로 표시합니다. "
+            "체크하지 않으면 아이템 전체 필드 기준의 결과를 그대로 표시합니다."
+        )
+        layout.addWidget(self.changes_only_check)
+
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
             | QDialogButtonBox.StandardButton.Cancel,
@@ -92,6 +101,9 @@ class BaselineExportFieldDialog(QDialog):
             if item.checkState() == Qt.CheckState.Checked:
                 selected.append(str(item.data(Qt.ItemDataRole.UserRole)))
         return tuple(selected)
+
+    def selected_changes_only(self) -> bool:
+        return self.changes_only_check.isChecked()
 
     def accept(self) -> None:
         if not self.selected_field_keys():

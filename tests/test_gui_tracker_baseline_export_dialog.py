@@ -35,6 +35,9 @@ class BaselineExportFieldDialogTest(unittest.TestCase):
         )
 
         self.assertEqual(dialog.status_label.text(), "선택 2개 / 전체 2개")
+        self.assertFalse(dialog.selected_changes_only())
+        dialog.changes_only_check.setChecked(True)
+        self.assertTrue(dialog.selected_changes_only())
         self.assertTrue(
             dialog.buttons.button(QDialogButtonBox.StandardButton.Save).isEnabled()
         )
