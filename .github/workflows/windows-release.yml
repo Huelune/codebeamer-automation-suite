@@ -13,9 +13,11 @@ on:
 permissions:
   contents: read
 
+# main push 는 SHA 마다 group 을 나눈다. group 이 같으면 취소를 꺼도 대기 중인 앞 실행이
+# 새 실행에 밀려나 그 SHA 의 artifact 가 남지 않는다. PR·수동 실행은 같은 ref 의 앞 실행을 취소한다.
 concurrency:
-  group: windows-release-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: windows-release-${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -81,8 +83,7 @@ jobs:
     name: Build Windows x64
     # 테스트와 병렬로 돌려 전체 대기 시간을 줄인다.
     # 테스트를 통과하지 않은 결과가 배포되지 않도록 release job 이 test 까지 요구한다.
-    # main push 는 병합 결과 확인이 목적이고 같은 커밋을 PR 에서 이미 빌드했다.
-    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v')
+    # main push 의 artifact 는 test 결과와 무관하게 올라가므로 전체 실행이 성공한 것만 쓴다.
     needs: lint
     runs-on: windows-2022
     timeout-minutes: 45
@@ -129,7 +130,7 @@ jobs:
               -Encoding utf8
           }
 
-      - name: Build PyInstaller onedir application
+      - name: Build PyInstaller onefile executable
         shell: pwsh
         run: .\scripts\build_windows_release.ps1 -Mode Build
 
@@ -137,9 +138,7 @@ jobs:
         shell: pwsh
         run: |
           $executable = Join-Path $env:GITHUB_WORKSPACE `
-            "build/windows-release/pyinstaller-dist/CodebeamerAutomationSuite/CodebeamerAutomationSuite.exe"
-          $bundledVersionFile = Join-Path $env:GITHUB_WORKSPACE `
-            "build/windows-release/pyinstaller-dist/CodebeamerAutomationSuite/_internal/VERSION"
+            "build/windows-release/pyinstaller-dist/CodebeamerAutomationSuite.exe"
           $expectedVersion = (Get-Content -LiteralPath VERSION -Raw).Trim()
 
           function Invoke-CheckedExecutable {
@@ -162,19 +161,30 @@ jobs:
           }
 
           # A windowed PE may not expose stdout. Execute --version and corroborate
-          # the result with the VERSION resource bundled into the same onedir tree.
-          Invoke-CheckedExecutable -Argument "--version" -TimeoutSeconds 30
-          if (-not (Test-Path -LiteralPath $bundledVersionFile -PathType Leaf)) {
-            throw "Bundled VERSION resource is missing."
+          # the result with the VERSION resource embedded in the onefile archive.
+          # The first onefile launch also unpacks the bundle, so allow extra time.
+          Invoke-CheckedExecutable -Argument "--version" -TimeoutSeconds 60
+          $inspectBundle = @'
+          import sys
+          from PyInstaller.archive.readers import CArchiveReader
+
+          archive = CArchiveReader(sys.argv[1])
+          names = {name.replace("\\", "/") for name in archive.toc}
+          if not any(name.startswith("src/gui/assets/") for name in names):
+              raise SystemExit("Bundled GUI assets are missing.")
+          print(archive.extract("VERSION").decode("utf-8").strip())
+          '@
+          $bundledVersion = ($inspectBundle | python - $executable)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Bundled resource inspection failed."
           }
-          $bundledVersion = (Get-Content -LiteralPath $bundledVersionFile -Raw).Trim()
-          if ($bundledVersion -ne $expectedVersion) {
+          if ("$bundledVersion".Trim() -ne $expectedVersion) {
             throw "Bundled version $bundledVersion does not match $expectedVersion."
           }
 
-          Invoke-CheckedExecutable -Argument "--smoke-test" -TimeoutSeconds 90
+          Invoke-CheckedExecutable -Argument "--smoke-test" -TimeoutSeconds 120
 
-      - name: Create portable ZIP and checksum
+      - name: Create release EXE and checksum
         shell: pwsh
         env:
           ARTIFACT_VERSION: ${{ steps.metadata.outputs.artifact_version }}
@@ -183,12 +193,12 @@ jobs:
             -Mode Package `
             -ArtifactVersion $env:ARTIFACT_VERSION
 
-      - name: Upload portable release artifact
+      - name: Upload release EXE artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: windows-release-${{ steps.metadata.outputs.artifact_version }}
           path: |
-            release-artifacts/*.zip
+            release-artifacts/*.exe
             release-artifacts/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0
@@ -251,19 +261,19 @@ jobs:
         run: |
           $checksumFile = Join-Path $env:GITHUB_WORKSPACE "release-assets/SHA256SUMS.txt"
           $checksumLine = (Get-Content -LiteralPath $checksumFile -Raw).Trim()
-          if ($checksumLine -notmatch "^([0-9a-fA-F]{64})  (.+\.zip)$") {
+          if ($checksumLine -notmatch "^([0-9a-fA-F]{64})  (.+\.exe)$") {
             throw "SHA256SUMS.txt has an invalid format."
           }
 
           $expectedHash = $Matches[1].ToLowerInvariant()
-          $zipName = $Matches[2]
-          if ($zipName -ne "Codebeamer-Automation-Suite-$env:GITHUB_REF_NAME-windows-x64.zip") {
-            throw "Checksum references an unexpected asset: $zipName"
+          $exeName = $Matches[2]
+          if ($exeName -ne "Codebeamer-Automation-Suite-$env:GITHUB_REF_NAME-windows-x64.exe") {
+            throw "Checksum references an unexpected asset: $exeName"
           }
-          $zipPath = Join-Path $env:GITHUB_WORKSPACE "release-assets/$zipName"
-          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exePath = Join-Path $env:GITHUB_WORKSPACE "release-assets/$exeName"
+          $actualHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualHash -ne $expectedHash) {
-            throw "Release ZIP checksum verification failed."
+            throw "Release EXE checksum verification failed."
           }
 
       - name: Create or resume draft release
@@ -324,10 +334,10 @@ jobs:
             }
           }
 
-      - name: Attest portable ZIP provenance
+      - name: Attest release EXE provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release-assets/Codebeamer-Automation-Suite-${{ needs.build.outputs.artifact_version }}-windows-x64.zip
+          subject-path: release-assets/Codebeamer-Automation-Suite-${{ needs.build.outputs.artifact_version }}-windows-x64.exe
 
       - name: Upload assets and publish draft release
         shell: pwsh
@@ -337,11 +347,11 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $title = "Codebeamer Automation Suite $tag"
-          $zipPath = Join-Path $env:GITHUB_WORKSPACE `
-            "release-assets/Codebeamer-Automation-Suite-$tag-windows-x64.zip"
+          $exePath = Join-Path $env:GITHUB_WORKSPACE `
+            "release-assets/Codebeamer-Automation-Suite-$tag-windows-x64.exe"
           $checksumPath = Join-Path $env:GITHUB_WORKSPACE "release-assets/SHA256SUMS.txt"
 
-          & gh release upload $tag $zipPath $checksumPath --clobber
+          & gh release upload $tag $exePath $checksumPath --clobber
           if ($LASTEXITCODE -ne 0) {
             throw "Unable to upload all release assets."
           }
