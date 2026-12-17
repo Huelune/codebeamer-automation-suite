@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib.util
 import sys
 import tempfile
@@ -535,3 +536,132 @@ class CheckDecisionsTest(unittest.TestCase):
         a, _ = self.read([*self.a_rows, [4, "four", "x", "p"]])
         problems = script.check_decisions(self.decisions, a, self.b)
         self.assertIn(script.Problem(script.MATCH_STALE, "매칭", 1), problems)
+
+
+class WriteUploadFileTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def build(
+        self,
+        a_headers: list[str],
+        a_rows: list[list[Any]],
+        b_rows: list[list[Any]],
+        indents: list[int] | None = None,
+    ) -> tuple[Path, Any, Any, Any]:
+        a_path = write_export(self.dir / "a_secret.xlsx", a_headers, a_rows, indents)
+        b_path = write_export(self.dir / "b_secret.xlsx", ["id", "Summary", "B_a"], b_rows)
+        options: dict[str, Any] = {"sheet": 0, "header_row": 1, "summary_col": None}
+        a = script.read_export(a_path, side="A", with_hierarchy=True, **options)
+        b = script.read_export(b_path, side="B", with_hierarchy=False, **options)
+        decisions, _ = script.analyze(a, b)
+        return a_path, a, b, decisions
+
+    def write(self, a_path: Path, a: Any, b: Any, decisions: Any) -> tuple[Any, Path]:
+        out = self.dir / "out_secret.xlsx"
+        stats = script.write_upload_file(a_path, a, b, decisions, out, sheet=0, header_row=1)
+        return stats, out
+
+    def reread(self, out: Path) -> Any:
+        return script.read_export(
+            out, side="A", sheet=0, header_row=1, summary_col=None, with_hierarchy=True
+        )
+
+    def test_output_rereads_as_same_records_with_b_ids_on_first_row(self) -> None:
+        a_path, a, b, decisions = self.build(
+            ["ID", "Summary", "B_a"],
+            [[1, "one", "x"], [None, None, "y"], [2, "two", "z"]],
+            [[101, "one", "x"]],
+        )
+        stats, out = self.write(a_path, a, b, decisions)
+        sheet = load_workbook(out).worksheets[0]
+        self.assertEqual([c.value for c in sheet[1]], ["id", "Summary", "B_a"])
+        self.assertEqual([sheet.cell(row=r, column=1).value for r in (2, 3, 4)], [101, None, None])
+        again = self.reread(out)
+        self.assertEqual(len(again.records), 2)
+        self.assertEqual(again.id_col, "id")
+        self.assertEqual((stats.overwrite, stats.create, stats.moved), (1, 1, 0))
+
+    def test_headers_renamed_dropped_and_id_inserted_when_missing(self) -> None:
+        a_path, a, b, decisions = self.build(
+            ["Summary", "secret_a", "secret_drop"],
+            [["one", "x", "p"]],
+            [[101, "one", "x"]],
+        )
+        fields = [
+            dataclasses.replace(f, b_col="B_a" if f.a_col == "secret_a" else None, compare=False, compared_b_col=None)
+            for f in decisions.fields
+        ]
+        decisions = dataclasses.replace(decisions, fields=fields, values=[])
+        stats, out = self.write(a_path, a, b, decisions)
+        sheet = load_workbook(out).worksheets[0]
+        self.assertEqual([c.value for c in sheet[1]], ["id", "Summary", "B_a"])
+        self.assertEqual([c.value for c in sheet[2]], [101, "one", "x"])
+        self.assertEqual((stats.columns_kept, stats.columns_dropped), (1, 1))
+
+    def test_values_replaced_and_blanked_per_cell(self) -> None:
+        a_path, a, b, decisions = self.build(
+            ["ID", "Summary", "B_a"],
+            [[1, "one", "x"], [None, None, "y"], [2, "two", "z"], [3, "three", "w"]],
+            [[101, "one", "q"]],
+        )
+        values = [
+            dataclasses.replace(v, new_value={"x": "X2", "y": "Y2", "z": None}.get(v.a_value, v.a_value))
+            for v in decisions.values
+        ]
+        decisions = dataclasses.replace(decisions, values=values)
+        stats, out = self.write(a_path, a, b, decisions)
+        sheet = load_workbook(out).worksheets[0]
+        self.assertEqual([sheet.cell(row=r, column=3).value for r in (2, 3, 4, 5)], ["X2", "Y2", None, "w"])
+        self.assertEqual((stats.replaced_cells, stats.blanked_cells), (2, 1))
+
+    def test_moved_block_goes_to_end_as_top_level(self) -> None:
+        a_path, a, b, decisions = self.build(
+            ["ID", "Summary", "B_a"],
+            [[1, "P", "x"], [2, "C", "x"], [3, "C1", "x"]],
+            [[101, "C", "x"]],
+            indents=[0, 1, 2],
+        )
+        stats, out = self.write(a_path, a, b, decisions)
+        sheet = load_workbook(out).worksheets[0]
+        self.assertEqual([sheet.cell(row=r, column=2).value for r in (2, 3, 4)], ["P", "C", "C1"])
+        self.assertEqual([sheet.cell(row=r, column=2).alignment.indent for r in (2, 3, 4)], [0, 0, 1])
+        again = self.reread(out)
+        names = list(again.records["Summary"])
+        self.assertEqual(names[-2:], ["C", "C1"])
+        parents = list(again.records["parent_row_id"])
+        self.assertTrue(pd.isna(parents[-2]))
+        self.assertEqual(parents[-1], again.records["_row_id"].iloc[-2])
+        self.assertEqual(stats.moved, 1)
+
+    def test_unmoved_indent_is_kept(self) -> None:
+        a_path, a, b, decisions = self.build(
+            ["ID", "Summary", "B_a"],
+            [[1, "P", "x"], [2, "C", "x"]],
+            [[101, "P", "x"], [102, "C", "x"]],
+            indents=[0, 1],
+        )
+        _, out = self.write(a_path, a, b, decisions)
+        sheet = load_workbook(out).worksheets[0]
+        self.assertEqual(sheet.cell(row=3, column=2).alignment.indent, 1)
+
+    def test_formula_like_text_stays_text(self) -> None:
+        a_path, a, b, decisions = self.build(["ID", "Summary", "B_a"], [[1, "one", "x"]], [[101, "one", "x"]])
+        workbook = load_workbook(a_path)
+        cell = workbook.worksheets[0]["C2"]
+        cell.value = "=secret"
+        cell.data_type = "s"  # 수식이 아닌 글자로 저장
+        workbook.save(a_path)
+        a = script.read_export(a_path, side="A", sheet=0, header_row=1, summary_col=None, with_hierarchy=True)
+        decisions = dataclasses.replace(decisions, fields=[dataclasses.replace(decisions.fields[0], compare=False)])
+        _, out = self.write(a_path, a, b, dataclasses.replace(decisions, values=[]))
+        cell = load_workbook(out).worksheets[0].cell(row=2, column=3)
+        self.assertEqual((cell.data_type, cell.value), ("s", "=secret"))
+
+    def test_source_file_is_unchanged(self) -> None:
+        a_path, a, b, decisions = self.build(["ID", "Summary", "B_a"], [[1, "one", "x"]], [[101, "one", "x"]])
+        before = hashlib.sha256(a_path.read_bytes()).hexdigest()
+        self.write(a_path, a, b, decisions)
+        self.assertEqual(hashlib.sha256(a_path.read_bytes()).hexdigest(), before)

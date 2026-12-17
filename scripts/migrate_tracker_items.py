@@ -9,6 +9,7 @@ import os
 import sys
 import zipfile
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -426,6 +427,11 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
     action_list.add(f"D2:D{max(len(decisions.matches) + 1, 2)}")
     matches_ws.add_data_validation(action_list)
 
+    _save_workbook(workbook, path)
+
+
+def _save_workbook(workbook: Workbook, path: Path) -> None:
+    """임시 파일에 쓴 뒤 바꿔 치기 때문에 쓰는 도중 실패해도 기존 파일은 남는다."""
     temp = path.with_name(f"{path.name}.tmp")
     try:
         workbook.save(temp)
@@ -550,3 +556,120 @@ def check_decisions(decisions: Decisions, a: ExportSheet, b: ExportSheet) -> lis
         if match.action == ACTION_OVERWRITE and match.b_id is not None and used[match.b_id] >= 2:
             problems.append(Problem(MATCH_SAME_ID, SHEET_MATCHES, row))
     return problems
+
+
+@dataclass
+class ConvertStats:
+    overwrite: int
+    create: int
+    moved: int
+    columns_kept: int
+    columns_dropped: int
+    replaced_cells: int
+    blanked_cells: int
+
+
+def write_upload_file(
+    a_path: Path,
+    a: ExportSheet,
+    b: ExportSheet,
+    decisions: Decisions,
+    out_path: Path,
+    *,
+    sheet: str | int,
+    header_row: int,
+) -> ConvertStats:
+    """결정표대로 A의 행을 B 업로드용 Excel로 옮겨 쓴다. 검사를 통과한 결정만 받는다고 본다."""
+    field_of = {f.a_col: f for f in decisions.fields}
+    new_values = {(v.a_col, v.a_value): v.new_value for v in decisions.values}
+    match_of = {m.a_row: m for m in decisions.matches}
+    row_ids = [int(value) for value in a.records["_row_id"]]
+    start_rows = [int(value) for value in a.records["_start_excel_row"]]
+    end_rows = [int(value) for value in a.records["_end_excel_row"]]
+    match_by_id = {row_id: match_of[start] for row_id, start in zip(row_ids, start_rows, strict=True)}
+    span = {row_id: (start, end) for row_id, start, end in zip(row_ids, start_rows, end_rows, strict=True)}
+    kept_rows = {int(value) for value in a.rows["_excel_row"]}
+    order, moved = plan_output_order(a.records, {row_id: m.action for row_id, m in match_by_id.items()})
+
+    # 출력 열: (A 열 번호 또는 None=끼워 넣은 id, 출력 헤더, 값 비교 여부). A 열 번호는 헤더 순서 + 1이다.
+    columns: list[tuple[int | None, str, str | None]] = []
+    if a.id_col is None:
+        columns.append((None, "id", None))
+    for index, name in enumerate(a.headers, start=1):
+        if name == a.id_col:
+            columns.append((index, "id", None))
+        elif name == a.summary_col:
+            columns.append((index, b.summary_col, None))
+        elif (field := field_of[name]).b_col is not None:
+            columns.append((index, field.b_col, name if field.compare else None))
+    summary_index = a.headers.index(a.summary_col) + 1
+    id_index = a.headers.index(a.id_col) + 1 if a.id_col is not None else None
+    others = [name for name in a.headers if name != a.id_col and name != a.summary_col]
+    kept = sum(1 for name in others if field_of[name].b_col is not None)
+
+    source = load_workbook(a_path, data_only=True)
+    try:
+        source_ws = ExcelReader._resolve_openpyxl_sheet(source, sheet)
+        out = Workbook()
+        out_ws = out.active
+        assert out_ws is not None
+        out_ws.title = source_ws.title
+
+        def put(row: int, col: int, value: Any, origin: Any) -> None:
+            cell = out_ws.cell(row=row, column=col, value=value)
+            if isinstance(value, str):
+                cell.data_type = "s"  # '='로 시작해도 수식이 되지 않게
+            if origin is not None:
+                for attr in ("font", "fill", "border", "alignment", "number_format", "protection"):
+                    setattr(cell, attr, copy(getattr(origin, attr)))
+
+        for out_col, (a_col, header, _) in enumerate(columns, start=1):
+            origin = source_ws.cell(row=header_row, column=a_col) if a_col is not None else None
+            put(1, out_col, header, origin)
+            if a_col is not None:
+                width = source_ws.column_dimensions[get_column_letter(a_col)].width
+                if width:
+                    out_ws.column_dimensions[get_column_letter(out_col)].width = width
+
+        replaced = blanked = 0
+        out_row = 1
+        for row_id, shift in order:
+            start, end = span[row_id]
+            match = match_by_id[row_id]
+            first = True
+            for excel_row in range(start, end + 1):
+                if excel_row not in kept_rows:
+                    continue
+                out_row += 1
+                for out_col, (a_col, _, compared) in enumerate(columns, start=1):
+                    origin = source_ws.cell(row=excel_row, column=a_col) if a_col is not None else None
+                    value = origin.value if origin is not None else None
+                    if a_col == id_index or a_col is None:
+                        value = match.b_id if first and match.action == ACTION_OVERWRITE else None
+                    elif compared is not None and (key := value_key(value)) and (compared, key) in new_values:
+                        new_value = new_values[(compared, key)]
+                        if new_value is None:
+                            blanked += 1
+                        elif new_value != key:
+                            replaced += 1
+                        value = new_value
+                    put(out_row, out_col, value, origin)
+                    if shift and a_col == summary_index and origin is not None:
+                        alignment = copy(origin.alignment)
+                        alignment.indent = max(0, int(alignment.indent) - shift)
+                        out_ws.cell(row=out_row, column=out_col).alignment = alignment
+                first = False
+        _save_workbook(out, out_path)
+    finally:
+        source.close()
+
+    actions = Counter(m.action for m in match_by_id.values())
+    return ConvertStats(
+        overwrite=actions[ACTION_OVERWRITE],
+        create=actions[ACTION_CREATE],
+        moved=len(moved),
+        columns_kept=kept,
+        columns_dropped=len(others) - kept,
+        replaced_cells=replaced,
+        blanked_cells=blanked,
+    )
