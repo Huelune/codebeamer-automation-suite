@@ -582,7 +582,7 @@ MATCH_DUP = "매칭: 중복이 남음 -> B id와 덮어씀, 또는 새로 만듦
 MATCH_NO_ID = "매칭: 덮어씀인데 B id가 비었거나 B 파일에 없음"
 MATCH_SAME_ID = "매칭: 같은 B id를 두 레코드가 씀"
 MATCH_BAD_ACTION = "매칭: 처리 칸이 덮어씀·새로 만듦·중복이 아님"
-MATCH_NO_SUMMARY = "매칭: Summary가 없는 레코드 -> A 파일에서 Summary를 채우고 analyze를 다시 돌려 주세요"
+MATCH_NO_SUMMARY = "매칭: Summary 없는 레코드 -> A에서 채운 뒤 analyze를 다시 돌려 주세요"
 
 
 @dataclass(frozen=True)
