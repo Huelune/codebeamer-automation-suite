@@ -751,8 +751,8 @@ class MainTest(unittest.TestCase):
         self.run_main("analyze", str(a), str(b))
         code, text = self.run_main("convert", str(a), str(b))
         self.assertEqual(code, 1)
-        self.assertIn("중복이 남아 있음", text)
-        self.assertIn("매칭: 중복이 남아 있음", text)
+        self.assertIn("중복이 남음", text)
+        self.assertIn("매칭: 중복이 남음", text)
         self.assert_safe_screen(text)
         self.assertFalse(script.upload_path(a).exists())
 
@@ -811,15 +811,27 @@ class MainTest(unittest.TestCase):
         self.assert_safe_screen(text)
         self.assertIn("secret detail", (self.dir / "migrate_tracker_items.log").read_text(encoding="utf-8"))
 
-    def test_stop_screen_longest_kind_fits_display_width(self) -> None:
+    def test_stop_screen_every_kind_fits_display_width(self) -> None:
         a, b = self.make()
         self.run_main("analyze", str(a), str(b))
-        problems = [script.Problem(script.MATCH_DUP, script.SHEET_MATCHES, 100 + row) for row in range(1004)]
-        with mock.patch.object(script, "check_decisions", return_value=problems):
-            _, text = self.run_main("convert", str(a), str(b))
-        self.assertIn("(행 100, 101, 102, 103, 104 외 999)", text)
-        # 가장 긴 문구는 표시 폭이 120을 넘는다(보고 사항). 지금 폭을 고정해 문구가 바뀌면 알아챈다.
-        self.assertEqual(max(map(display_width, text.splitlines())), 129)
+        kinds = [
+            getattr(script, name)
+            for name in dir(script)
+            if name.startswith(("FIELD_", "MATCH_")) and isinstance(getattr(script, name), str)
+        ]
+        self.assertEqual(len(kinds), 10)
+        for kind in kinds:
+            with self.subTest(kind=kind):
+                problems = [script.Problem(kind, "시트", 100 + row) for row in range(1004)]
+                with mock.patch.object(script, "check_decisions", return_value=problems):
+                    _, text = self.run_main("convert", str(a), str(b))
+                self.assertIn("(행 100, 101, 102, 103, 104 외 999)", text)
+                self.assert_safe_screen(text)
+        for kind in (script.FIELD_A_CHANGED, script.MATCH_STALE):
+            with mock.patch.object(script, "check_decisions", return_value=[script.Problem(kind, "시트", 1)]):
+                _, text = self.run_main("convert", str(a), str(b))
+            self.assertIn(f"  {kind}: 1건 (시트 전체)", text.splitlines())
+            self.assert_safe_screen(text)
 
     def test_folder_as_input_and_bad_header_row(self) -> None:
         a, b = self.make()
