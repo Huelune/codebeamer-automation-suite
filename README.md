@@ -2,6 +2,9 @@
 
 Excel 기반 계층형 데이터를 Codebeamer Tracker Item으로 변환하고 업로드하는 자동화 도구입니다.
 
+> 코드나 명령줄을 몰라도 됩니다. 프로그램을 받아 바로 써 보려면
+> [처음 사용하는 분을 위한 안내](./docs/user-guide.md)를 보세요.
+
 현재 기본 실행 경로는 `gui_main.py`이며, `cli_main.py`는 유지보수와 보조 실행에 사용합니다.
 예전 `v2` 경로의 개선 사항은 원본 모듈에 반영되어 있고, GUI도 같은 업로드 파이프라인을 재사용합니다.
 
@@ -156,6 +159,7 @@ lint 규칙과 type check 범위는 `pyproject.toml`에 있고, CI의 `Lint and 
 
 전체 목록과 읽기 순서는 [문서 허브](./docs/index.md)에 있습니다. 자주 찾는 문서만 아래에 둡니다.
 
+- [처음 사용하는 분을 위한 안내](./docs/user-guide.md)
 - [기능 현황](./docs/feature-status.md)
 - [아키텍처](./docs/architecture.md)
 - [GUI 사용 가이드](./docs/gui-plan.md)
