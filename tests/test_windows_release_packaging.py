@@ -38,6 +38,7 @@ class WindowsReleasePackagingContractTest(unittest.TestCase):
             'collect_submodules("win32com")',
             '"xlwings._xlwindows"',
             "console=False",
+            "upx=False",
             "    a.binaries,\n    a.datas,\n",
         ):
             with self.subTest(contract=contract):
