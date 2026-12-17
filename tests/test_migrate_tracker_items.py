@@ -276,6 +276,16 @@ class AnalyzeTest(unittest.TestCase):
         changed, _ = script.analyze(a, b, previous)
         self.assertEqual([v.new_value for v in changed.values], ["old"])
 
+    def test_previous_unknown_b_col_does_not_crash(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_s"], [[1, "one", "old"]], ["ID", "Summary", "secret_s"], [[9, "one", "Open"]]
+        )
+        previous = script.Decisions([script.FieldDecision("secret_s", "secret_typo", True, None)], [], [])
+        decisions, _ = script.analyze(a, b, previous)
+        field = decisions.fields[0]
+        self.assertEqual((field.b_col, field.compare, field.compared_b_col), ("secret_typo", True, None))
+        self.assertEqual(decisions.values, [])
+
     def test_stats_counts(self) -> None:
         _, stats = script.analyze(*self.match_sheets())
         self.assertEqual((stats.a_records, stats.b_items), (5, 3))

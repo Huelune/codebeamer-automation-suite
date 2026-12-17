@@ -240,12 +240,14 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
             if a_col.casefold() != "parent":
                 b_col = next((name for name in candidates if name.casefold() == a_col.casefold()), None)
         a_keys = Counter(_cell_keys(a.rows, a_col))
-        b_keys = set(_cell_keys(b.rows, b_col)) if b_col is not None else set()
+        # 사용자가 결정표에 적은 B 열이 B에 없으면 값은 그대로 두고 비교·경고만 건너뛴다
+        known = b_col in candidates
+        b_keys = set(_cell_keys(b.rows, b_col)) if known and b_col is not None else set()
         if old is None:
             compare = b_col is not None and len(set(a_keys) | b_keys) <= VALUE_COMPARE_MAX_DISTINCT
-        field = FieldDecision(a_col, b_col, compare, b_col if compare else None)
+        field = FieldDecision(a_col, b_col, compare, b_col if compare and known else None)
         fields.append(field)
-        if compare:
+        if compare and known:
             for a_value, count in a_keys.items():
                 if a_value in b_keys:
                     continue
@@ -254,7 +256,7 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
                 if before is not None and old is not None and old.compared_b_col == b_col:
                     new_value = before.new_value
                 values.append(ValueDecision(a_col, a_value, new_value, count))
-        if b_col is not None and "." not in a_col:
+        if known and b_col is not None and "." not in a_col:
             b_lens = [_list_len(v) for v in b.records[b_col]]
             if max(b_lens, default=0) == 1:
                 for row_id, value in zip(a.records["_row_id"], a.records[a_col], strict=True):
