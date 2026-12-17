@@ -84,7 +84,8 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX-packed EXEs trigger more antivirus false positives; keep it off even where UPX is installed.
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,

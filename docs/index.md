@@ -2,6 +2,9 @@
 
 `Codebeamer Automation Suite` 문서의 시작점입니다.
 
+프로그램을 받아 쓰기만 할 분은 [처음 사용하는 분을 위한 안내](./user-guide.md)부터 봅니다. 아래 읽기
+순서는 개발과 유지보수를 위한 것입니다.
+
 ## 권장 읽기 순서
 
 1. [README](../README.md)
@@ -38,6 +41,10 @@ lint 규칙과 type check 범위는 저장소 루트 `pyproject.toml`에 정의�
 커밋 단위와 메시지 형식은 [커밋 규칙](./ai/commit-convention.md)을 따릅니다.
 
 ## 문서별 역할
+
+- [처음 사용하는 분을 위한 안내](./user-guide.md)
+  Python·명령줄·git을 모르는 사용자를 위해 EXE 받기, 첫 실행, 테스트 모드, 서버 연결, 배치 업로드 단계와
+  자주 막히는 곳을 화면 순서대로 설명합니다.
 
 - [README](../README.md)
   저장소 소개, 빠른 시작, 개발 환경 준비와 현재 기본 실행 경로를 요약합니다.
