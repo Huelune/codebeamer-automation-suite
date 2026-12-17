@@ -67,6 +67,10 @@ def read_export(
                 f"{side} 파일에서 Summary 열을 찾지 못했습니다 -> --summary-column으로 열 이름을 지정해 주세요"
             )
         rows = ExcelReader(header_row, summary_col).read_excel(str(path), sheet)
+        if rows.empty:
+            raise MigrationError(
+                f"{side} 파일에 데이터 행이 없습니다 -> 시트(--sheet)·헤더 행(--header-row)을 확인해 주세요"
+            )
         processor = HierarchyProcessor(header_row, summary_col)
         records = processor.merge_multiline_records(rows, list_cols=[name for name in headers if name != summary_col])
     except ValueError as exc:

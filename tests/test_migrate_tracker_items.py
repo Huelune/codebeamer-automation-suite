@@ -102,6 +102,12 @@ class ReadExportTest(unittest.TestCase):
             self.read(path)
         self.assertNotIn("secret", str(ctx.exception))
 
+    def test_empty_export_raises_migration_error(self) -> None:
+        path = write_export(self.dir / "secret.xlsx", ["ID", "Summary"], [])
+        with self.assertRaises(script.MigrationError) as ctx:
+            self.read(path)
+        self.assertNotIn("secret", str(ctx.exception))
+
     def test_indent_jump_raises_migration_error(self) -> None:
         path = write_export(self.dir / "a.xlsx", ["ID", "Summary"], [[1, "P"], [2, "C"]], [0, 2])
         with self.assertRaises(script.MigrationError):
