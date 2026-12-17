@@ -289,10 +289,10 @@ class ExcelReader:
                 rows: list[list[Any]] = []
                 if normalized_max_rows <= 0:
                     return headers, rows
-                scan_end_row = min(
-                    int(worksheet.max_row or self.header_row),
-                    self.header_row + OPENPYXL_PREVIEW_SCAN_ROW_LIMIT,
-                )
+                scan_end_row = self.header_row + OPENPYXL_PREVIEW_SCAN_ROW_LIMIT
+                # dimension 정보가 없는 시트는 max_row가 None이다. 그때는 스캔 한도까지 읽는다.
+                if worksheet.max_row is not None:
+                    scan_end_row = min(int(worksheet.max_row), scan_end_row)
                 for row in worksheet.iter_rows(
                     min_row=self.header_row + 1,
                     max_row=scan_end_row,
