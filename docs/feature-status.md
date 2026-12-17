@@ -19,7 +19,7 @@
 - 선택적 `Upload Record Key` 열로 연속된 원본 행을 한 업로드 아이템으로 묶고, 원본 행 순서를 보존한 다중 행 `TableField` 조립
 - row별 payload cache 생성과 preview/upload 재사용
 - parent-first 순서 보장 업로드
-- 일회용 명령 `scripts/migrate_tracker_items.py`로 트래커 A 내보내기를 결정표 확인을 거쳐 B 업로드용 Excel로 변환, DRM 문서는 설치된 Excel을 거쳐 읽음 ([이관 도구](./tracker-item-migration.md))
+- 일회용 명령 `scripts/migrate_tracker_items.py`로 트래커 A 내보내기를 결정표 확인을 거쳐 B 업로드용 Excel로 변환, 같은 Summary는 부모로 짝지음, DRM 문서는 설치된 Excel을 거쳐 읽음 ([이관 도구](./tracker-item-migration.md))
 - 실행 결과와 중간 산출물 저장
 - `트래커 작업공간`, `배치 작업`, `실행 기록`, `설정`을 전환하는 PySide6 앱 셸
 - 데이터 영역을 넓게 쓸 수 있는 접이식 좌측 앱 메뉴와 실행 간 접힘 상태 복원

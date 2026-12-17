@@ -209,6 +209,8 @@ def read_export(
         try:
             records = processor.add_hierarchy_by_indent(records)
         except ValueError as exc:
+            if side == "B":  # B 계층은 부모로 짝짓는 데만 쓴다. 못 읽으면 Summary로만 짝짓는다
+                return ExportSheet(headers, summary_col, processor._item_id_column(headers), rows, records)
             raise MigrationError(
                 f"{side} 파일의 Summary 들여쓰기가 한 번에 두 단계 이상 깊어지는 곳이 있습니다 "
                 "-> 그 행의 들여쓰기를 고쳐 주세요"
@@ -265,6 +267,7 @@ NOTE_NO_SUMMARY = "Summary 없음"
 NOTE_MULTI = "여러 값이 값 하나 필드로 감: "
 NOTE_B_CHANGED = "B가 바뀜: 이 결정을 다시 확인해 주세요"
 NOTE_A_DUP = "A 안에 같은 Summary 여러 건"
+NOTE_BY_PARENT = "부모 Summary로 짝지음"
 MAX_NOTE_IDS = 10
 
 
@@ -324,6 +327,8 @@ class AnalyzeStats:
     child_records: int
     max_depth: int
     space_summaries: int
+    b_child_records: int
+    parent_paired: int
 
 
 def b_candidate_headers(b: ExportSheet) -> list[str]:
@@ -359,6 +364,75 @@ def _b_ids_by_summary(b: ExportSheet) -> dict[str, list[int]]:
         if key is not None and item_id is not None:
             ids.setdefault(key, []).append(item_id)
     return ids
+
+
+def ancestor_keys(sheet: ExportSheet) -> list[list[str | None]]:
+    """레코드마다 부모부터 위로 올라가며 Summary 키를 모은다. 계층을 읽지 않았으면 모두 빈 목록이다."""
+    keys = [value_key(value) for value in sheet.records[sheet.summary_col]]
+    if "parent_row_id" not in sheet.records:
+        return [[] for _ in keys]
+    chains: list[list[str | None]] = []
+    for parent in sheet.records["parent_row_id"]:
+        p = None if ExcelReader.is_blank(parent) else int(parent)  # 부모는 늘 앞에 있다
+        chains.append([] if p is None else [keys[p], *chains[p]])
+    return chains
+
+
+def common_parents(a_chain: list[str | None], b_chain: list[str | None]) -> int:
+    """부모부터 몇 단계 위까지 Summary가 같은지. Summary 없는 조상에서 멈춘다."""
+    count = 0
+    for a_key, b_key in zip(a_chain, b_chain, strict=False):
+        if a_key is None or a_key != b_key:
+            break
+        count += 1
+    return count
+
+
+def suggest_matches(a: ExportSheet, b: ExportSheet) -> list[tuple[str, int | None, bool]]:
+    """A 레코드마다 (제안 처리, 제안 B id, 부모로 짝지었는지).
+
+    - B에 같은 Summary가 없으면 A 안에서 겹쳐도 새로 만든다.
+    - A와 B에 하나씩이면 덮어쓴다.
+    - 그 밖에는 부모부터 위로 Summary가 가장 많이 같은 짝을 찾는다. 서로가 서로의 유일한 최선(1단계 이상)일 때만
+      덮어쓰고, B 후보가 모두 짝지어지면 남은 A는 새로 만든다. 나머지는 중복으로 둔다.
+    """
+    b_by_key: dict[str, list[tuple[int, list[str | None]]]] = {}
+    for (_, record), chain in zip(b.records.iterrows(), ancestor_keys(b), strict=True):
+        key = value_key(record[b.summary_col])
+        item_id = _b_record_id(b, record)
+        if key is not None and item_id is not None:
+            b_by_key.setdefault(key, []).append((item_id, chain))
+    a_chains = ancestor_keys(a)
+    a_by_key: dict[str, list[int]] = {}
+    for position, value in enumerate(a.records[a.summary_col]):
+        if (key := value_key(value)) is not None:
+            a_by_key.setdefault(key, []).append(position)
+
+    def only_best(scores: list[tuple[int, int]]) -> int | None:
+        top = max(score for score, _ in scores)
+        best = [index for score, index in scores if score == top]
+        return best[0] if top >= 1 and len(best) == 1 else None
+
+    result: list[tuple[str, int | None, bool]] = [(ACTION_CREATE, None, False)] * len(a.records)
+    for key, positions in a_by_key.items():
+        candidates = b_by_key.get(key, [])
+        if not candidates:
+            continue
+        if len(positions) == 1 and len(candidates) == 1:
+            result[positions[0]] = (ACTION_OVERWRITE, candidates[0][0], False)
+            continue
+        score = {
+            (i, j): common_parents(a_chains[i], chain) for i in positions for j, (_, chain) in enumerate(candidates)
+        }
+        a_best = {i: only_best([(score[i, j], j) for j in range(len(candidates))]) for i in positions}
+        b_best = {j: only_best([(score[i, j], i) for i in positions]) for j in range(len(candidates))}
+        paired = {i: j for i, j in a_best.items() if j is not None and b_best[j] == i}
+        for i in positions:
+            if i in paired:
+                result[i] = (ACTION_OVERWRITE, candidates[paired[i]][0], True)
+            elif len(paired) < len(candidates):
+                result[i] = (ACTION_DUPLICATE, None, False)
+    return result
 
 
 def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -> tuple[Decisions, AnalyzeStats]:
@@ -412,25 +486,23 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
     b_ids = _b_ids_by_summary(b)
     a_keys_per_record = [value_key(value) for value in a.records[a.summary_col]]
     a_key_counts = Counter(key for key in a_keys_per_record if key is not None)
+    suggestions = suggest_matches(a, b)
     matches: list[MatchDecision] = []
     recheck = 0
-    for (_, record), key in zip(a.records.iterrows(), a_keys_per_record, strict=True):
+    parent_paired = 0
+    for (_, record), key, (suggested_action, suggested_id, by_parent) in zip(
+        a.records.iterrows(), a_keys_per_record, suggestions, strict=True
+    ):
         a_row = int(record["_start_excel_row"])
         found = b_ids.get(key, []) if key is not None else []
         notes: list[str] = []
-        suggested_id: int | None = None
         if key is None:
-            suggested_action = ACTION_CREATE
             notes.append(NOTE_NO_SUMMARY)
-        elif a_key_counts[key] >= 2 or len(found) >= 2:
-            suggested_action = ACTION_DUPLICATE
-        elif found:
-            suggested_action, suggested_id = ACTION_OVERWRITE, found[0]
-        else:
-            suggested_action = ACTION_CREATE
-        if key is not None and a_key_counts[key] >= 2:
+        if by_parent:
+            notes.append(NOTE_BY_PARENT)
+        if suggested_action == ACTION_DUPLICATE and key is not None and a_key_counts[key] >= 2:
             notes.append(NOTE_A_DUP)
-        if len(found) >= 2:
+        if len(found) >= 2 and not by_parent:  # 부모로 짝지었으면 후보 목록은 필요 없다
             rest = f" 외 {len(found) - MAX_NOTE_IDS}" if len(found) > MAX_NOTE_IDS else ""
             notes.append(f"B에 같은 Summary 여러 건: {', '.join(map(str, found[:MAX_NOTE_IDS]))}{rest}")
         b_id, action = suggested_id, suggested_action
@@ -446,6 +518,7 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
             ):
                 notes.append(NOTE_B_CHANGED)
                 recheck += 1
+        parent_paired += by_parent and (b_id, action) == (suggested_id, suggested_action)
         matches.append(
             MatchDecision(a_row, key, b_id, action, " / ".join(notes), suggested_id, suggested_action, found_text)
         )
@@ -478,6 +551,8 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         child_records=int(a.records["parent_row_id"].notna().sum()),
         max_depth=int(a.records["depth"].max()) if len(a.records) else 0,
         space_summaries=a.space_summaries,
+        b_child_records=int(b.records["parent_row_id"].notna().sum()) if "parent_row_id" in b.records else 0,
+        parent_paired=parent_paired,
     )
     return Decisions(fields, values, matches), stats
 
@@ -886,7 +961,7 @@ def load_export(path: Path, side: str, sheet: str | int, header_row: int, summar
             sheet=sheet,
             header_row=header_row,
             summary_col=summary_col,
-            with_hierarchy=side == "A",
+            with_hierarchy=True,  # B 계층은 부모로 짝짓는 데 쓴다
         )
     except zipfile.BadZipFile as exc:
         raise MigrationError(f"{side} 파일을 열지 못했습니다 -> Excel에서 .xlsx로 다시 저장해 주세요") from exc
@@ -905,8 +980,14 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
     decisions, s = analyze(a, b, previous)
     write_decisions(out_path, decisions, b)
     print(f"[분석] A 레코드 {s.a_records}건 / B 아이템 {s.b_items}건")
-    print(f"  계층: 하위 레코드 {s.child_records}건 (가장 깊은 단계 {s.max_depth})")
-    print(f"  매칭: 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}, 중복 {s.duplicate}")
+    print(
+        f"  계층: A 하위 레코드 {s.child_records}건 (가장 깊은 단계 {s.max_depth}), "
+        f"B 하위 아이템 {s.b_child_records}건"
+    )
+    details = [f"부모로 짝지음 {s.parent_paired}"] if s.parent_paired else []
+    details += [f"위치 유지로 옮김 {s.moved}"] if s.moved else []
+    detail = f" (그중 {', '.join(details)})" if details else ""
+    print(f"  매칭: 덮어씀 {s.overwrite}{detail}, 새로 만듦 {s.create}, 중복 {s.duplicate}")
     print(f"  필드: 옮김 {s.fields_kept}, 버림 {s.fields_dropped}")
     print(f"  값: 확인할 값 {s.values_to_check}개 (열 {s.value_columns}개)")
     if s.no_summary:
@@ -967,13 +1048,16 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "convert" and not decision_path(a_path).exists():
         raise MigrationError(NO_DECISIONS)
     with contextlib.ExitStack() as stack:  # DRM 문서의 임시 사본은 명령이 끝날 때까지 둔다
-        a_source = stack.enter_context(
-            readable_xlsx(
-                a_path, "A", indent=True, sheet=sheet, header_row=args.header_row, summary_col=args.summary_column
+        sources = [
+            stack.enter_context(
+                readable_xlsx(
+                    path, side, indent=True, sheet=sheet, header_row=args.header_row, summary_col=args.summary_column
+                )
             )
-        )
+            for path, side in ((a_path, "A"), (b_path, "B"))
+        ]
+        a_source, b_source = sources
         a = load_export(a_source, "A", sheet, args.header_row, args.summary_column)
-        b_source = stack.enter_context(readable_xlsx(b_path, "B"))
         b = load_export(b_source, "B", sheet, args.header_row, args.summary_column)
         if args.command == "analyze":
             run_analyze(a_path, a, b)
