@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import importlib.util
+import io
 import sys
 import tempfile
 import unittest
@@ -680,3 +682,123 @@ class WriteUploadFileTest(unittest.TestCase):
         sheet = load_workbook(out).worksheets[0]
         self.assertEqual((type(sheet["C2"].value), type(sheet["D2"].value)), (int, datetime))
         self.assertEqual((stats.replaced_cells, stats.blanked_cells), (0, 0))
+
+
+class MainTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="secret_")
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        patcher = mock.patch.object(script, "clear_screen")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assert_safe_screen(self, text: str) -> None:
+        self.assertNotIn("secret", text)
+        self.assertLessEqual(len(text.splitlines()), 40)
+        self.assertLessEqual(max(map(len, text.splitlines())), 120)
+
+    def run_main(self, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = script.main(list(args))
+        return code, out.getvalue()
+
+    def make(
+        self,
+        a_rows: list[list[Any]] | None = None,
+        b_headers: list[str] | None = None,
+    ) -> tuple[Path, Path]:
+        a_rows = a_rows or [[1, "secret one", "secret_x"], [2, "secret two", "secret_y"]]
+        a = write_export(self.dir / "a_secret.xlsx", ["ID", "Summary", "secret_col"], a_rows)
+        b = write_export(
+            self.dir / "b_secret.xlsx",
+            b_headers or ["id", "Summary", "secret_col"],
+            [[101, "secret one", "secret_x"]],
+        )
+        return a, b
+
+    def test_analyze_then_convert(self) -> None:
+        a, b = self.make()
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0)
+        self.assert_safe_screen(text)
+        self.assertTrue(script.decision_path(a).exists())
+        code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 0)
+        self.assert_safe_screen(text)
+        self.assertTrue(script.upload_path(a).exists())
+
+    def test_rerun_analyze_keeps_user_edits(self) -> None:
+        a, b = self.make()
+        self.run_main("analyze", str(a), str(b))
+        path = script.decision_path(a)
+        workbook = load_workbook(path)
+        workbook[script.SHEET_FIELDS]["B2"].value = None
+        workbook.save(path)
+        code, _ = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0)
+        self.assertIsNone(script.read_decisions(path).fields[0].b_col)
+
+    def test_convert_stops_on_duplicates(self) -> None:
+        a, b = self.make([[1, "secret one", "secret_x"], [2, "secret one", "secret_y"]])
+        self.run_main("analyze", str(a), str(b))
+        code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("중복이 남아 있음", text)
+        self.assertIn("매칭 시트", text)
+        self.assert_safe_screen(text)
+        self.assertFalse(script.upload_path(a).exists())
+
+    def test_stop_screen_limits_rows_and_marks_whole_sheet(self) -> None:
+        a, b = self.make()
+        self.run_main("analyze", str(a), str(b))
+        problems = [script.Problem(script.MATCH_DUP, script.SHEET_MATCHES, row) for row in range(2, 10)]
+        problems.append(script.Problem(script.FIELD_A_CHANGED, script.SHEET_FIELDS, 1))
+        with mock.patch.object(script, "check_decisions", return_value=problems):
+            code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("2, 3, 4, 5, 6 외 3", text)
+        self.assertIn(f"({script.SHEET_FIELDS} 시트 전체)", text)
+        self.assertIn("9건", text)
+        self.assert_safe_screen(text)
+
+    def test_convert_without_decisions(self) -> None:
+        a, b = self.make()
+        code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("analyze를 먼저", text)
+
+    def test_missing_input_file(self) -> None:
+        _, b = self.make()
+        code, text = self.run_main("analyze", str(self.dir / "none_secret.xlsx"), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("A 파일을 찾지 못했습니다", text)
+        self.assert_safe_screen(text)
+
+    def test_b_without_id_column_stops(self) -> None:
+        a, b = self.make(b_headers=["no", "Summary", "secret_col"])
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("id 열이 없습니다", text)
+
+    def test_permission_error_message(self) -> None:
+        a, b = self.make()
+        with mock.patch.object(script, "write_decisions", side_effect=PermissionError("secret path")):
+            code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("Excel에서 닫고", text)
+        self.assert_safe_screen(text)
+
+    def test_unexpected_error_writes_log(self) -> None:
+        a, b = self.make()
+        with (
+            mock.patch.object(script, "read_export", side_effect=RuntimeError("secret detail")),
+            mock.patch.object(script.tempfile, "gettempdir", return_value=str(self.dir)),
+        ):
+            code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 2)
+        self.assertIn("RuntimeError", text)
+        self.assertIn("%TEMP%\\migrate_tracker_items.log", text)
+        self.assert_safe_screen(text)
+        self.assertIn("secret detail", (self.dir / "migrate_tracker_items.log").read_text(encoding="utf-8"))

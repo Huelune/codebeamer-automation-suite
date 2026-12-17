@@ -5,8 +5,13 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import os
 import sys
+import tempfile
+import traceback
+import warnings
 import zipfile
 from collections import Counter
 from copy import copy
@@ -674,3 +679,127 @@ def write_upload_file(
         replaced_cells=replaced,
         blanked_cells=blanked,
     )
+
+
+LOG_NAME = "migrate_tracker_items.log"
+NO_DECISIONS = "결정표가 없습니다 -> analyze를 먼저 돌려 주세요"
+MAX_STOP_KINDS = 10
+MAX_STOP_ROWS = 5
+
+
+def clear_screen() -> None:
+    os.system("cls" if os.name == "nt" else "clear")
+
+
+def load_export(path: Path, side: str, args: argparse.Namespace) -> ExportSheet:
+    if not path.exists():
+        raise MigrationError(f"{side} 파일을 찾지 못했습니다 -> 경로를 확인해 주세요")
+    sheet: str | int = int(args.sheet) if args.sheet.isdigit() else args.sheet
+    try:
+        export = read_export(
+            path,
+            side=side,
+            sheet=sheet,
+            header_row=args.header_row,
+            summary_col=args.summary_column,
+            with_hierarchy=side == "A",
+        )
+    except zipfile.BadZipFile as exc:
+        raise MigrationError(f"{side} 파일을 열지 못했습니다 -> Excel에서 .xlsx로 다시 저장해 주세요") from exc
+    if side == "B" and export.id_col is None:
+        raise MigrationError("B 파일에 id 열이 없습니다 -> ID 열을 넣어 다시 내보내 주세요")
+    return export
+
+
+def moved_text(moved: int) -> str:
+    return f" (그중 위치 유지로 옮김 {moved})" if moved else ""
+
+
+def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
+    out_path = decision_path(a_path)
+    previous = read_decisions(out_path) if out_path.exists() else None
+    decisions, s = analyze(a, b, previous)
+    write_decisions(out_path, decisions, b)
+    print(f"[분석] A 레코드 {s.a_records}건 / B 아이템 {s.b_items}건")
+    print(f"  매칭: 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}, 중복 {s.duplicate}")
+    print(f"  필드: 옮김 {s.fields_kept}, 버림 {s.fields_dropped}")
+    print(f"  값: 확인할 값 {s.values_to_check}개 (열 {s.value_columns}개)")
+    if s.no_summary:
+        print(f"  경고: Summary 없는 레코드 {s.no_summary}건")
+    if s.multi_value:
+        print(f"  경고: 여러 값이 값 하나 필드로 감 {s.multi_value}건")
+    print("결정표를 A 파일과 같은 폴더에 만들었습니다.")
+    if s.duplicate:
+        print(f"먼저 매칭 시트의 중복 {s.duplicate}건을 정해 주세요.")
+    print("다음: 결정표의 노란 칸을 확인하고 convert를 돌려 주세요.")
+
+
+def run_convert(a_path: Path, a: ExportSheet, b: ExportSheet, decisions: Decisions, args: argparse.Namespace) -> int:
+    problems = check_decisions(decisions, a, b)
+    if problems:
+        print(f"[변환 멈춤] 결정표에서 고칠 곳 {len(problems)}건")
+        kinds = list(dict.fromkeys(p.kind for p in problems))[:MAX_STOP_KINDS]
+        for kind in kinds:
+            same = [p for p in problems if p.kind == kind]
+            if same[0].row == 1:
+                where = f"{same[0].sheet} 시트 전체"
+            else:
+                rows = ", ".join(str(p.row) for p in same[:MAX_STOP_ROWS])
+                rest = f" 외 {len(same) - MAX_STOP_ROWS}" if len(same) > MAX_STOP_ROWS else ""
+                where = f"{same[0].sheet} 시트 {rows}{rest}"
+            print(f"  {kind}: {len(same)}건 ({where})")
+        print("결정표를 고친 뒤 convert를 다시 돌려 주세요.")
+        return 1
+    sheet: str | int = int(args.sheet) if args.sheet.isdigit() else args.sheet
+    s = write_upload_file(a_path, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=args.header_row)
+    print(f"[변환] 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}")
+    print(
+        f"  열: 옮김 {s.columns_kept}, 버림 {s.columns_dropped} / "
+        f"값: 바꾼 칸 {s.replaced_cells}, 비운 칸 {s.blanked_cells}"
+    )
+    print("B 업로드 파일을 A 파일과 같은 폴더에 만들었습니다. 헤더 행은 1입니다.")
+    print("다음: 배치 작업의 혼합 처리로 검증까지 돌려 보세요. 빈칸으로 B 값을 지우는 업로드 옵션은 아직 없습니다.")
+    return 0
+
+
+def run(args: argparse.Namespace) -> int:
+    a_path, b_path = Path(args.a_file), Path(args.b_file)
+    if args.command == "convert" and not decision_path(a_path).exists():
+        raise MigrationError(NO_DECISIONS)
+    a = load_export(a_path, "A", args)
+    b = load_export(b_path, "B", args)
+    if args.command == "analyze":
+        run_analyze(a_path, a, b)
+        return 0
+    return run_convert(a_path, a, b, read_decisions(decision_path(a_path)), args)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="트래커 A의 내보내기로 B 업로드 파일을 만든다")
+    parser.add_argument("command", choices=["analyze", "convert"])
+    parser.add_argument("a_file")
+    parser.add_argument("b_file")
+    parser.add_argument("--sheet", default="0")
+    parser.add_argument("--header-row", type=int, default=1)
+    parser.add_argument("--summary-column")
+    args = parser.parse_args(argv)
+    clear_screen()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return run(args)
+        except MigrationError as exc:
+            print(f"실패: {exc}")
+            return 1
+        except PermissionError:
+            print("실패: 파일이 다른 프로그램에서 열려 있습니다 -> Excel에서 닫고 다시 실행해 주세요")
+            return 1
+        except Exception as exc:  # 예상 밖 오류: 원문은 로그 파일에만 쓴다
+            with contextlib.suppress(OSError):
+                (Path(tempfile.gettempdir()) / LOG_NAME).write_text(traceback.format_exc(), encoding="utf-8")
+            print(f"실패: 예상하지 못한 오류({type(exc).__name__}) -> 자세한 내용은 %TEMP%\\{LOG_NAME}")
+            return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -18,10 +18,11 @@
 9. [트래커 작업공간 GUI 기획 및 스토리보드](./tracker-workspace-gui-storyboard.md)
 10. [트래커 조회 서비스 계약](./tracker-query-service.md)
 11. [트래커 아이템 단건 생성·수정·상태 전환·삭제](./tracker-item-editor.md)
-12. [통합 실행 기록](./activity-history.md)
-13. [Codebeamer API 모니터](./api-monitor.md)
-14. [개발자 도구와 진단 패키지](./developer-tools.md)
-15. [트러블슈팅](./troubleshooting.md)
+12. [트래커 아이템 이관 도구](./tracker-item-migration.md)
+13. [통합 실행 기록](./activity-history.md)
+14. [Codebeamer API 모니터](./api-monitor.md)
+15. [개발자 도구와 진단 패키지](./developer-tools.md)
+16. [트러블슈팅](./troubleshooting.md)
 
 ## 감사·이력 문서
 
