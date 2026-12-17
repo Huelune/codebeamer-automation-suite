@@ -650,9 +650,10 @@ def write_upload_file(
                         new_value = new_values[(compared, key)]
                         if new_value is None:
                             blanked += 1
+                            value = None
                         elif new_value != key:
                             replaced += 1
-                        value = new_value
+                            value = new_value
                     put(out_row, out_col, value, origin)
                     if shift and a_col == summary_index and origin is not None:
                         alignment = copy(origin.alignment)

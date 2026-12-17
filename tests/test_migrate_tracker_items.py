@@ -620,17 +620,17 @@ class WriteUploadFileTest(unittest.TestCase):
     def test_moved_block_goes_to_end_as_top_level(self) -> None:
         a_path, a, b, decisions = self.build(
             ["ID", "Summary", "B_a"],
-            [[1, "P", "x"], [2, "C", "x"], [3, "C1", "x"]],
+            [[1, "P", "x"], [2, "C", "x"], [3, "C1", "x"], [4, "Q", "x"]],
             [[101, "C", "x"]],
-            indents=[0, 1, 2],
+            indents=[0, 1, 2, 0],
         )
         stats, out = self.write(a_path, a, b, decisions)
         sheet = load_workbook(out).worksheets[0]
-        self.assertEqual([sheet.cell(row=r, column=2).value for r in (2, 3, 4)], ["P", "C", "C1"])
-        self.assertEqual([sheet.cell(row=r, column=2).alignment.indent for r in (2, 3, 4)], [0, 0, 1])
+        self.assertEqual([sheet.cell(row=r, column=2).value for r in (2, 3, 4, 5)], ["P", "Q", "C", "C1"])
+        self.assertEqual([sheet.cell(row=r, column=2).alignment.indent for r in (2, 3, 4, 5)], [0, 0, 0, 1])
         again = self.reread(out)
         names = list(again.records["Summary"])
-        self.assertEqual(names[-2:], ["C", "C1"])
+        self.assertEqual(names, ["P", "Q", "C", "C1"])
         parents = list(again.records["parent_row_id"])
         self.assertTrue(pd.isna(parents[-2]))
         self.assertEqual(parents[-1], again.records["_row_id"].iloc[-2])
@@ -665,3 +665,18 @@ class WriteUploadFileTest(unittest.TestCase):
         before = hashlib.sha256(a_path.read_bytes()).hexdigest()
         self.write(a_path, a, b, decisions)
         self.assertEqual(hashlib.sha256(a_path.read_bytes()).hexdigest(), before)
+
+    def test_identity_decision_keeps_original_type(self) -> None:
+        a_path, a, b, decisions = self.build(
+            ["ID", "Summary", "B_a", "B_d"],
+            [[1, "one", 5, datetime(2026, 1, 2)]],
+            [[101, "one", "q", "r"]],
+        )
+        fields = [dataclasses.replace(f, b_col=f.a_col, compare=True, compared_b_col=f.a_col) for f in decisions.fields]
+        stamp = "2026-01-02 00:00:00"
+        values = [script.ValueDecision("B_a", "5", "5", 1), script.ValueDecision("B_d", stamp, stamp, 1)]
+        decisions = dataclasses.replace(decisions, fields=fields, values=values)
+        stats, out = self.write(a_path, a, b, decisions)
+        sheet = load_workbook(out).worksheets[0]
+        self.assertEqual((type(sheet["C2"].value), type(sheet["D2"].value)), (int, datetime))
+        self.assertEqual((stats.replaced_cells, stats.blanked_cells), (0, 0))
