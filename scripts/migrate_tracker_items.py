@@ -25,6 +25,11 @@ class MigrationError(Exception):
     """메시지는 화면에 그대로 찍는 안내다. 칸 값·이름·경로를 넣지 않는다."""
 
 
+ACTION_OVERWRITE = "덮어씀"
+ACTION_CREATE = "새로 만듦"
+ACTION_DUPLICATE = "중복"
+
+
 @dataclass(frozen=True)
 class ExportSheet:
     headers: list[str]
@@ -86,3 +91,45 @@ def read_export(
                 "-> 그 행의 들여쓰기를 고쳐 주세요"
             ) from exc
     return ExportSheet(headers, summary_col, processor._item_id_column(headers), rows, records)
+
+
+def plan_output_order(records: pd.DataFrame, actions: dict[int, str]) -> tuple[list[tuple[int, int]], set[int]]:
+    """결과 파일의 레코드 순서를 정한다.
+
+    새로 만든 부모 아래의 덮어씀 레코드는 업로드가 거부하므로, 그 블록을 맨 아래로 옮긴다.
+    돌려주는 목록은 (row_id, 들여쓰기 감소량)이고, 두 번째 값은 옮긴 블록의 맨 위 row_id 집합이다.
+    """
+    row_ids = [int(value) for value in records["_row_id"]]
+    depth = {row_id: int(value) for row_id, value in zip(row_ids, records["depth"], strict=True)}
+    ids = set(row_ids)
+    children: dict[int, list[int]] = {row_id: [] for row_id in row_ids}
+    roots: list[int] = []
+    for row_id, parent in zip(row_ids, records["parent_row_id"], strict=True):
+        # 부모가 없거나 파일 밖이면 루트로 둔다. 그래야 레코드가 빠지지 않는다.
+        if pd.isna(parent) or int(parent) not in ids:
+            roots.append(row_id)
+        else:
+            children[int(parent)].append(row_id)
+
+    order: list[tuple[int, int]] = []
+    deferred: list[int] = []
+    moved: set[int] = set()
+
+    def emit(row_id: int, shift: int, under_new: bool) -> None:
+        if actions[row_id] == ACTION_OVERWRITE and under_new:
+            deferred.append(row_id)
+            return
+        order.append((row_id, shift))
+        for child in children[row_id]:
+            emit(child, shift, under_new or actions[row_id] == ACTION_CREATE)
+
+    for root in roots:
+        emit(root, 0, False)
+    while deferred:
+        # 옮긴 블록 안에서 또 나온 덮어씀 레코드는 뒤에 붙는다
+        row_id = deferred.pop(0)
+        moved.add(row_id)
+        order.append((row_id, depth[row_id]))
+        for child in children[row_id]:
+            emit(child, depth[row_id], False)
+    return order, moved

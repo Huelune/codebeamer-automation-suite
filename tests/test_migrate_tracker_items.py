@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Alignment
 
@@ -112,3 +113,44 @@ class ReadExportTest(unittest.TestCase):
         path = write_export(self.dir / "a.xlsx", ["ID", "Summary"], [[1, "P"], [2, "C"]], [0, 2])
         with self.assertRaises(script.MigrationError):
             self.read(path)
+
+
+def records_of(rows: list[tuple[int, int | None, int]]) -> pd.DataFrame:
+    """(_row_id, parent_row_id, depth) 목록을 레코드 DataFrame으로 만든다."""
+    return pd.DataFrame(rows, columns=["_row_id", "parent_row_id", "depth"])
+
+
+class OutputOrderTest(unittest.TestCase):
+    def test_keeps_order_without_new_ancestor(self) -> None:
+        # 0 P(덮어씀, d0) > 1 C(덮어씀, d1)
+        records = records_of([(0, None, 0), (1, 0, 1)])
+        actions = {0: script.ACTION_OVERWRITE, 1: script.ACTION_OVERWRITE}
+        self.assertEqual(script.plan_output_order(records, actions), ([(0, 0), (1, 0)], set()))
+
+    def test_moves_overwrite_under_new_parent_to_end(self) -> None:
+        # 0 P(새로 만듦, d0) > 1 C(덮어씀, d1) > 2 C1(새로 만듦, d2); 3 D(새로 만듦, d1, 부모 0)
+        records = records_of([(0, None, 0), (1, 0, 1), (2, 1, 2), (3, 0, 1)])
+        actions = {
+            0: script.ACTION_CREATE,
+            1: script.ACTION_OVERWRITE,
+            2: script.ACTION_CREATE,
+            3: script.ACTION_CREATE,
+        }
+        self.assertEqual(
+            script.plan_output_order(records, actions),
+            ([(0, 0), (3, 0), (1, 1), (2, 1)], {1}),
+        )
+
+    def test_moves_nested_case_again(self) -> None:
+        # 0 P(새로, d0) > 1 C(덮어씀, d1) > 2 D(새로, d2) > 3 E(덮어씀, d3)
+        records = records_of([(0, None, 0), (1, 0, 1), (2, 1, 2), (3, 2, 3)])
+        actions = {
+            0: script.ACTION_CREATE,
+            1: script.ACTION_OVERWRITE,
+            2: script.ACTION_CREATE,
+            3: script.ACTION_OVERWRITE,
+        }
+        self.assertEqual(
+            script.plan_output_order(records, actions),
+            ([(0, 0), (1, 1), (2, 1), (3, 3)], {1, 3}),
+        )
