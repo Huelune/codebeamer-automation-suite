@@ -299,6 +299,33 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual((stats.a_records, stats.b_items), (5, 3))
         self.assertEqual((stats.overwrite, stats.create, stats.duplicate), (1, 1, 3))
 
+    def test_hierarchy_stats(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary"],
+            [[1, "P"], [2, "C"], [3, "C1"], [4, "Q"]],
+            ["ID", "Summary"],
+            [[9, "x"]],
+            [0, 1, 2, 0],
+        )
+        _, stats = script.analyze(a, b)
+        self.assertEqual((stats.child_records, stats.max_depth, stats.space_summaries), (2, 2, 0))
+
+    def test_space_indented_summaries_are_counted_not_read_as_hierarchy(self) -> None:
+        a, b = self.sheets(["ID", "Summary"], [[1, " P"], [2, "  C"]], ["ID", "Summary"], [[9, "x"]])
+        _, stats = script.analyze(a, b)
+        self.assertEqual((stats.child_records, stats.space_summaries), (0, 2))
+
+    def test_duplicate_notes_list_b_ids_and_a_side(self) -> None:
+        decisions, _ = script.analyze(*self.match_sheets())
+        notes = [m.note for m in decisions.matches]
+        self.assertEqual(notes[2:4], [script.NOTE_A_DUP, script.NOTE_A_DUP])
+        self.assertEqual(notes[4], "B에 같은 Summary 여러 건: 201, 202")
+        b_rows = [[100 + i, "dup"] for i in range(12)]
+        a, b = self.sheets(["ID", "Summary"], [[1, "dup"]], ["ID", "Summary"], b_rows)
+        decisions, _ = script.analyze(a, b)
+        ids = ", ".join(str(100 + i) for i in range(10))
+        self.assertEqual(decisions.matches[0].note, f"B에 같은 Summary 여러 건: {ids} 외 2")
+
     def reanalyze_after_b_grows(self, edit: Any = None) -> tuple[Any, Any]:
         """B에 Y(101)만 있을 때 분석·저장한 뒤, B에 X(102)와 둘째 Y(103)가 생기고 다시 분석한다."""
         a_rows = [[1, "secretX"], [2, "secretY"]]
@@ -479,6 +506,9 @@ class DecisionFileTest(unittest.TestCase):
         field_formulas = [v.formula1 for v in wb["필드"].data_validations.dataValidation]
         self.assertIn('"예,아니오"', field_formulas)
         self.assertEqual([v.formula1 for v in wb["매칭"].data_validations.dataValidation], ['"덮어씀,새로 만듦,중복"'])
+        for name in ("필드", "매칭"):
+            self.assertTrue(all(v.showErrorMessage for v in wb[name].data_validations.dataValidation))
+        self.assertFalse(any(v.showErrorMessage for v in wb["값"].data_validations.dataValidation))
         for ref in ("C2", "D2"):
             self.assertEqual(wb["매칭"][ref].fill.fgColor.rgb, "00FFF2CC")
         for ref in ("E2", "F2"):  # 숨김 제안 열은 노란 칸이 아니다
@@ -692,6 +722,27 @@ class WriteUploadFileTest(unittest.TestCase):
         self.assertEqual(parents[-1], again.records["_row_id"].iloc[-2])
         self.assertEqual(stats.moved, 1)
 
+    def test_moved_block_with_continuation_rows(self) -> None:
+        a_path, a, b, decisions = self.build(
+            ["ID", "Summary", "B_a"],
+            [[1, "P", "x"], [2, "C", "x"], [None, None, "y"], [3, "C1", "x"], [None, None, "z"], [4, "Q", "x"]],
+            [[101, "C", "x"]],
+            indents=[0, 1, 0, 2, 0, 0],
+        )
+        stats, out = self.write(a_path, a, b, decisions)
+        sheet = load_workbook(out).worksheets[0]
+        rows = range(2, 8)
+        self.assertEqual([sheet.cell(row=r, column=2).value for r in rows], ["P", "Q", "C", None, "C1", None])
+        self.assertEqual([sheet.cell(row=r, column=1).value for r in rows], [None, None, 101, None, None, None])
+        self.assertEqual([sheet.cell(row=r, column=3).value for r in rows], ["x", "x", "x", "y", "x", "z"])
+        again = self.reread(out)
+        self.assertEqual(list(again.records["Summary"]), ["P", "Q", "C", "C1"])
+        self.assertEqual(list(again.records["depth"]), [0, 0, 0, 1])
+        self.assertEqual(again.records["B_a"].tolist()[2:], [["x", "y"], ["x", "z"]])
+        parents = list(again.records["parent_row_id"])
+        self.assertEqual(parents[3], again.records["_row_id"].iloc[2])
+        self.assertEqual(stats.moved, 1)
+
     def test_unmoved_indent_is_kept(self) -> None:
         a_path, a, b, decisions = self.build(
             ["ID", "Summary", "B_a"],
@@ -808,6 +859,79 @@ class MainTest(unittest.TestCase):
         self.assertIn("매칭: 중복이 남음", text)
         self.assert_safe_screen(text)
         self.assertFalse(script.upload_path(a).exists())
+
+    def test_analyze_screen_shows_hierarchy_line(self) -> None:
+        a, b = self.make()
+        workbook = load_workbook(a)
+        sheet = workbook.worksheets[0]
+        sheet.append([3, "secret three", "secret_z"])
+        sheet.cell(row=3, column=2).alignment = Alignment(indent=1)
+        sheet.cell(row=4, column=2).alignment = Alignment(indent=2)
+        workbook.save(a)
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0)
+        lines = text.splitlines()
+        self.assertEqual(lines[1], "  계층: 하위 레코드 2건 (가장 깊은 단계 2)")
+        self.assertFalse(any("앞 공백" in line for line in lines))
+        self.assert_safe_screen(text)
+
+    def test_analyze_screen_warns_about_space_indented_summary(self) -> None:
+        a, b = self.make([[1, "secret one", "secret_x"], [2, "  secret two", "secret_y"]])
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0)
+        lines = text.splitlines()
+        self.assertEqual(lines[1], "  계층: 하위 레코드 0건 (가장 깊은 단계 0)")
+        self.assertIn("  경고: Summary 앞 공백 1건 -> 계층은 셀 들여쓰기 서식으로만 읽습니다", lines)
+        self.assert_safe_screen(text)
+
+    def test_analyze_screen_warns_when_b_changed(self) -> None:
+        a, b = self.make()
+        self.run_main("analyze", str(a), str(b))
+        path = script.decision_path(a)
+        workbook = load_workbook(path)
+        workbook[script.SHEET_MATCHES]["D2"].value = script.ACTION_CREATE  # 사용자가 덮어씀을 새로 만듦으로 고침
+        workbook.save(path)
+        workbook = load_workbook(b)
+        workbook.worksheets[0].append([102, "secret one", "secret_q"])  # B에 같은 Summary가 하나 더 생김
+        workbook.save(b)
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0)
+        self.assertIn("  경고: B가 바뀌어 다시 확인할 매칭 1건", text.splitlines())
+        self.assert_safe_screen(text)
+
+    def test_usage_errors_do_not_print_what_was_typed(self) -> None:
+        a, b = self.make()
+        expected = "실패: 명령 형식이 맞지 않습니다 -> 예: analyze A.xlsx B.xlsx (옵션은 -h)"
+        cases = [
+            ("secret_cmd", str(a), str(b)),
+            ("analyze", str(a)),
+            ("analyze", str(a), str(b), "--header-row", "secret"),
+            ("analyze", str(a), str(b), "--secret_option"),
+        ]
+        for args in cases:
+            with self.subTest(args=args[:1] + args[3:]):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code, text = self.run_main(*args)
+                self.assertEqual((code, text.splitlines()), (1, [expected]))
+                self.assertEqual(err.getvalue(), "")
+
+    def test_keyboard_interrupt_message(self) -> None:
+        a, b = self.make()
+        with mock.patch.object(script, "read_export", side_effect=KeyboardInterrupt):
+            code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual((code, text.splitlines()), (1, ["실패: 중단했습니다 -> 다시 실행해 주세요"]))
+
+    def test_sheet_option_accepts_sheet_named_like_a_number(self) -> None:
+        a, b = self.make()
+        for path in (a, b):
+            workbook = load_workbook(path)
+            workbook.worksheets[0].title = "2024"
+            workbook.create_sheet("secret_first", 0).append(["junk"])
+            workbook.save(path)
+        code, text = self.run_main("analyze", str(a), str(b), "--sheet", "2024")
+        self.assertEqual(code, 0)
+        self.assert_safe_screen(text)
 
     def test_stop_screen_limits_rows_and_marks_whole_sheet(self) -> None:
         a, b = self.make()

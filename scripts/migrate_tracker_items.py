@@ -18,6 +18,7 @@ from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from typing import NoReturn
 
 import pandas as pd
 from openpyxl import Workbook
@@ -52,6 +53,20 @@ class ExportSheet:
     id_col: str | None
     rows: pd.DataFrame
     records: pd.DataFrame
+    space_summaries: int = 0  # 앞에 공백이 있는 Summary 칸 수. 읽기 과정에서 값이 다듬어져 원본 파일에서 센다
+
+
+def count_space_summaries(path: Path, sheet: str | int, header_row: int, summary_index: int) -> int:
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        worksheet = ExcelReader._resolve_openpyxl_sheet(workbook, sheet)
+        count = 0
+        for row in worksheet.iter_rows(min_row=header_row + 1, min_col=summary_index + 1, max_col=summary_index + 1):
+            value = row[0].value if row else None
+            count += isinstance(value, str) and value[:1].isspace()
+        return count
+    finally:
+        workbook.close()
 
 
 def value_key(value: Any) -> str | None:
@@ -105,7 +120,8 @@ def read_export(
                 f"{side} 파일의 Summary 들여쓰기가 한 번에 두 단계 이상 깊어지는 곳이 있습니다 "
                 "-> 그 행의 들여쓰기를 고쳐 주세요"
             ) from exc
-    return ExportSheet(headers, summary_col, processor._item_id_column(headers), rows, records)
+    spaces = count_space_summaries(path, sheet, header_row, headers.index(summary_col)) if with_hierarchy else 0
+    return ExportSheet(headers, summary_col, processor._item_id_column(headers), rows, records, spaces)
 
 
 def plan_output_order(records: pd.DataFrame, actions: dict[int, str]) -> tuple[list[tuple[int, int]], set[int]]:
@@ -211,6 +227,9 @@ class AnalyzeStats:
     value_columns: int
     multi_value: int
     recheck: int
+    child_records: int
+    max_depth: int
+    space_summaries: int
 
 
 def b_candidate_headers(b: ExportSheet) -> list[str]:
@@ -354,6 +373,9 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         value_columns=len({v.a_col for v in values}),
         multi_value=len(multi_cols),
         recheck=recheck,
+        child_records=int(a.records["parent_row_id"].notna().sum()),
+        max_depth=int(a.records["depth"].max()) if len(a.records) else 0,
+        space_summaries=a.space_summaries,
     )
     return Decisions(fields, values, matches), stats
 
@@ -430,10 +452,12 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
     for col in "DEF":
         fields_ws.column_dimensions[col].hidden = True
     if candidates:
-        b_list = DataValidation(type="list", formula1=f"'{SHEET_LISTS}'!$A$2:$A${len(candidates) + 1}")
+        b_list = DataValidation(
+            type="list", formula1=f"'{SHEET_LISTS}'!$A$2:$A${len(candidates) + 1}", showErrorMessage=True
+        )
         b_list.add(f"B2:B{max(len(decisions.fields) + 1, 2)}")
         fields_ws.add_data_validation(b_list)
-    compare_list = DataValidation(type="list", formula1='"예,아니오"')
+    compare_list = DataValidation(type="list", formula1='"예,아니오"', showErrorMessage=True)
     compare_list.add(f"C2:C{max(len(decisions.fields) + 1, 2)}")
     fields_ws.add_data_validation(compare_list)
 
@@ -462,7 +486,9 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
         put(matches_ws, r, 7, m.suggested_action or None)
     for col in "FG":
         matches_ws.column_dimensions[col].hidden = True
-    action_list = DataValidation(type="list", formula1=f'"{ACTION_OVERWRITE},{ACTION_CREATE},{ACTION_DUPLICATE}"')
+    action_list = DataValidation(
+        type="list", formula1=f'"{ACTION_OVERWRITE},{ACTION_CREATE},{ACTION_DUPLICATE}"', showErrorMessage=True
+    )
     action_list.add(f"D2:D{max(len(decisions.matches) + 1, 2)}")
     matches_ws.add_data_validation(action_list)
 
@@ -556,7 +582,7 @@ MATCH_DUP = "매칭: 중복이 남음 -> B id와 덮어씀, 또는 새로 만듦
 MATCH_NO_ID = "매칭: 덮어씀인데 B id가 비었거나 B 파일에 없음"
 MATCH_SAME_ID = "매칭: 같은 B id를 두 레코드가 씀"
 MATCH_BAD_ACTION = "매칭: 처리 칸이 덮어씀·새로 만듦·중복이 아님"
-MATCH_NO_SUMMARY = "매칭: Summary가 없는 레코드"
+MATCH_NO_SUMMARY = "매칭: Summary가 없는 레코드 -> A 파일에서 Summary를 채우고 analyze를 다시 돌려 주세요"
 
 
 @dataclass(frozen=True)
@@ -596,9 +622,6 @@ def check_decisions(decisions: Decisions, a: ExportSheet, b: ExportSheet) -> lis
         row = index + 2
         if match.action not in (ACTION_OVERWRITE, ACTION_CREATE, ACTION_DUPLICATE):
             problems.append(Problem(MATCH_BAD_ACTION, SHEET_MATCHES, row))
-            if match.summary is None:
-                problems.append(Problem(MATCH_NO_SUMMARY, SHEET_MATCHES, row))
-            continue
         if match.action == ACTION_DUPLICATE:
             problems.append(Problem(MATCH_DUP, SHEET_MATCHES, row))
         if match.action == ACTION_OVERWRITE and (match.b_id is None or match.b_id not in b_ids):
@@ -767,11 +790,14 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
     decisions, s = analyze(a, b, previous)
     write_decisions(out_path, decisions, b)
     print(f"[분석] A 레코드 {s.a_records}건 / B 아이템 {s.b_items}건")
+    print(f"  계층: 하위 레코드 {s.child_records}건 (가장 깊은 단계 {s.max_depth})")
     print(f"  매칭: 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}, 중복 {s.duplicate}")
     print(f"  필드: 옮김 {s.fields_kept}, 버림 {s.fields_dropped}")
     print(f"  값: 확인할 값 {s.values_to_check}개 (열 {s.value_columns}개)")
     if s.no_summary:
         print(f"  경고: Summary 없는 레코드 {s.no_summary}건")
+    if s.space_summaries:
+        print(f"  경고: Summary 앞 공백 {s.space_summaries}건 -> 계층은 셀 들여쓰기 서식으로만 읽습니다")
     if s.multi_value:
         print(f"  경고: 여러 값이 값 하나 필드로 감 {s.multi_value}건")
     if s.recheck:
@@ -815,7 +841,7 @@ def run(args: argparse.Namespace) -> int:
     a_path, b_path = Path(args.a_file), Path(args.b_file)
     if args.header_row < 1:
         raise MigrationError("--header-row는 1 이상이어야 합니다 -> 헤더가 있는 행 번호를 적어 주세요")
-    sheet: str | int = int(args.sheet) if args.sheet.isdigit() else args.sheet
+    sheet: str = args.sheet  # 이름을 먼저, 없으면 순번으로 찾는다(_resolve_openpyxl_sheet)
     if args.command == "convert" and not decision_path(a_path).exists():
         raise MigrationError(NO_DECISIONS)
     a = load_export(a_path, "A", sheet, args.header_row, args.summary_column)
@@ -826,22 +852,34 @@ def run(args: argparse.Namespace) -> int:
     return run_convert(a_path, a, b, read_decisions(decision_path(a_path)), sheet, args.header_row)
 
 
+USAGE_ERROR = "명령 형식이 맞지 않습니다 -> 예: analyze A.xlsx B.xlsx (옵션은 -h)"
+
+
+class QuietArgumentParser(argparse.ArgumentParser):
+    """사용자가 친 글자를 되풀이하지 않도록 오류 문구를 고정한다."""
+
+    def error(self, message: str) -> NoReturn:
+        raise MigrationError(USAGE_ERROR)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="트래커 A의 내보내기로 B 업로드 파일을 만든다")
+    clear_screen()
+    parser = QuietArgumentParser(description="트래커 A의 내보내기로 B 업로드 파일을 만든다")
     parser.add_argument("command", choices=["analyze", "convert"])
     parser.add_argument("a_file")
     parser.add_argument("b_file")
     parser.add_argument("--sheet", default="0")
     parser.add_argument("--header-row", type=int, default=1)
     parser.add_argument("--summary-column")
-    args = parser.parse_args(argv)
-    clear_screen()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
-            return run(args)
+            return run(parser.parse_args(argv))
         except MigrationError as exc:
             print(f"실패: {exc}")
+            return 1
+        except KeyboardInterrupt:
+            print("실패: 중단했습니다 -> 다시 실행해 주세요")
             return 1
         except PermissionError:
             print("실패: 파일이 다른 프로그램에서 열려 있습니다 -> Excel에서 닫고 다시 실행해 주세요")
