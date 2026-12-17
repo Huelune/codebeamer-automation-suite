@@ -154,3 +154,129 @@ class OutputOrderTest(unittest.TestCase):
             script.plan_output_order(records, actions),
             ([(0, 0), (1, 1), (2, 1), (3, 3)], {1, 3}),
         )
+
+
+class AnalyzeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def sheets(
+        self,
+        a_headers: list[str],
+        a_rows: list[list[Any]],
+        b_headers: list[str],
+        b_rows: list[list[Any]],
+        a_indents: list[int] | None = None,
+    ) -> tuple[Any, Any]:
+        a_path = write_export(self.dir / "a.xlsx", a_headers, a_rows, a_indents)
+        b_path = write_export(self.dir / "b.xlsx", b_headers, b_rows)
+        options: dict[str, Any] = {"side": "A", "sheet": 0, "header_row": 1, "summary_col": None}
+        a = script.read_export(a_path, with_hierarchy=True, **options)
+        b = script.read_export(b_path, **{**options, "side": "B"}, with_hierarchy=False)
+        return a, b
+
+    def match_sheets(self) -> tuple[Any, Any]:
+        return self.sheets(
+            ["ID", "Summary"],
+            [[1, "one"], [2, "two"], [3, "dupA"], [4, "dupA"], [5, "dupB"]],
+            ["ID", "Summary"],
+            [[101, "one"], [201, "dupB"], [202, "dupB"]],
+        )
+
+    def test_field_prefill_case_insensitive_and_parent_dropped(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_Status", "Parent"],
+            [[1, "x", "Open", None]],
+            ["ID", "Summary", "SECRET_STATUS", "parent"],
+            [[9, "y", "Open", None]],
+        )
+        decisions, stats = script.analyze(a, b)
+        self.assertEqual(
+            {f.a_col: f.b_col for f in decisions.fields}, {"secret_Status": "SECRET_STATUS", "Parent": None}
+        )
+        self.assertEqual((stats.fields_kept, stats.fields_dropped), (1, 1))
+
+    def test_compare_rule_uses_union_of_distinct_values(self) -> None:
+        # x: B 서로 다른 값 51개, y: A 3개 + B 5개, z: B 비어 있고 A 2개
+        a_rows = [[i, f"s{i}", "q", f"y{i}", f"z{i % 2}"] for i in range(3)]
+        b_rows = [[100 + i, f"t{i}", f"v{i}", f"w{i % 5}", None] for i in range(51)]
+        a, b = self.sheets(["ID", "Summary", "x", "y", "z"], a_rows, ["ID", "Summary", "x", "y", "z"], b_rows)
+        decisions, _ = script.analyze(a, b)
+        self.assertEqual({f.a_col: f.compare for f in decisions.fields}, {"x": False, "y": True, "z": True})
+
+    def test_value_rows_only_missing_in_b_prefilled_with_a_value(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_s"],
+            [[1, "a", "Open"], [2, "b", "secret old"], [3, "c", "secret old"]],
+            ["ID", "Summary", "secret_s"],
+            [[9, "x", "Open"], [8, "y", "Closed"]],
+        )
+        decisions, stats = script.analyze(a, b)
+        self.assertEqual(
+            [(v.a_value, v.new_value, v.count) for v in decisions.values], [("secret old", "secret old", 2)]
+        )
+        self.assertEqual((stats.values_to_check, stats.value_columns), (1, 1))
+
+    def test_matching_unique_none_and_duplicates(self) -> None:
+        decisions, _ = script.analyze(*self.match_sheets())
+        self.assertEqual(
+            [(m.action, m.b_id) for m in decisions.matches],
+            [("덮어씀", 101), ("새로 만듦", None), ("중복", None), ("중복", None), ("중복", None)],
+        )
+
+    def test_no_summary_record_is_created_with_note(self) -> None:
+        a, b = self.sheets(["ID", "Summary", "n"], [[1, None, "q"]], ["ID", "Summary"], [[9, "x"]])
+        decisions, stats = script.analyze(a, b)
+        self.assertEqual(
+            (decisions.matches[0].action, decisions.matches[0].note), ("새로 만듦", script.NOTE_NO_SUMMARY)
+        )
+        self.assertEqual(stats.no_summary, 1)
+
+    def test_moved_note_for_overwrite_under_new_parent(self) -> None:
+        a, b = self.sheets(["ID", "Summary"], [[1, "newP"], [2, "old"]], ["ID", "Summary"], [[9, "old"]], [0, 1])
+        decisions, stats = script.analyze(a, b)
+        self.assertEqual([m.note for m in decisions.matches], ["", script.NOTE_MOVED])
+        self.assertEqual(stats.moved, 1)
+
+    def test_multi_value_warning_when_b_single(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_t"],
+            [[1, "a", "t1"], [None, None, "t2"]],
+            ["ID", "Summary", "secret_t"],
+            [[9, "x", "t1"]],
+        )
+        decisions, stats = script.analyze(a, b)
+        self.assertTrue(decisions.matches[0].note.startswith(script.NOTE_MULTI))
+        self.assertEqual(stats.multi_value, 1)
+
+    def test_previous_decisions_are_kept(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_s", "secret_d"],
+            [[1, "one", "old", "p"]],
+            ["ID", "Summary", "secret_s", "secret_d"],
+            [[9, "one", "Open", "q"]],
+        )
+        first, _ = script.analyze(a, b)
+        self.assertEqual([(v.a_col, v.new_value) for v in first.values], [("secret_s", "old"), ("secret_d", "p")])
+        previous = script.Decisions(
+            [
+                script.FieldDecision("secret_s", "secret_s", True, "secret_s"),
+                script.FieldDecision("secret_d", None, False, None),
+            ],
+            [script.ValueDecision("secret_s", "old", "Closed", 1)],
+            [script.MatchDecision(2, "one", 999, "덮어씀", "")],
+        )
+        again, _ = script.analyze(a, b, previous)
+        self.assertEqual([f.b_col for f in again.fields], ["secret_s", None])
+        self.assertEqual([v.new_value for v in again.values], ["Closed"])
+        self.assertEqual((again.matches[0].b_id, again.matches[0].action), (999, "덮어씀"))
+        previous.fields[0].compared_b_col = "other"
+        changed, _ = script.analyze(a, b, previous)
+        self.assertEqual([v.new_value for v in changed.values], ["old"])
+
+    def test_stats_counts(self) -> None:
+        _, stats = script.analyze(*self.match_sheets())
+        self.assertEqual((stats.a_records, stats.b_items), (5, 3))
+        self.assertEqual((stats.overwrite, stats.create, stats.duplicate), (1, 1, 3))
