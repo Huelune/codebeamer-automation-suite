@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import zipfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,7 @@ from openpyxl import load_workbook
 from openpyxl.styles import PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.escape import unescape
+from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.datavalidation import DataValidation
 
 
@@ -326,7 +328,10 @@ FIELD_HEADERS = ["A 열", "B 열", "값 비교", "비교한 B 열"]
 VALUE_HEADERS = ["A 열", "A 값", "바꿀 값", "건수"]
 MATCH_HEADERS = ["A 행", "A Summary", "B id", "처리", "비고"]
 EDIT_FILL = PatternFill("solid", fgColor="FFF2CC")
-BAD_FORMAT = "결정표 양식이 맞지 않습니다 -> 결정표를 지우고 analyze를 다시 돌려 주세요"
+BAD_FORMAT = (
+    "결정표 양식이 맞지 않습니다 -> 중간에 빈 행이나 지운 칸이 있는지 확인해 주세요. "
+    "고칠 수 없으면 결정표를 지우고 analyze를 다시 돌려 주세요"
+)
 
 
 def decision_path(a_path: Path) -> Path:
@@ -429,7 +434,12 @@ def read_decisions(path: Path) -> Decisions:
     """결정표를 읽는다. 목록 i번째가 시트 i+2행이다."""
     try:
         workbook = load_workbook(path, data_only=True)
-    except (KeyError, ValueError) as exc:  # PermissionError 등은 그대로 올린다
+    except (
+        KeyError,
+        ValueError,
+        zipfile.BadZipFile,
+        InvalidFileException,
+    ) as exc:  # PermissionError 등은 그대로 올린다
         raise MigrationError(BAD_FORMAT) from exc
 
     def rows(name: str, headers: list[str]) -> list[tuple[Any, ...]]:
@@ -440,7 +450,13 @@ def read_decisions(path: Path) -> Decisions:
         first = [cell.value for cell in sheet[1][:width]]
         if first != headers:
             raise MigrationError(BAD_FORMAT)
-        return list(sheet.iter_rows(min_row=2, max_col=width, values_only=True))
+        data = list(sheet.iter_rows(min_row=2, max_col=width, values_only=True))
+        # Excel이 서식만 남겨 둔 끝의 빈 행은 버린다. 중간의 빈 행은 아래 검사에서 걸린다
+        while data and all(cell is None for cell in data[-1]):
+            data.pop()
+        if any(value_key(row[0]) is None for row in data):
+            raise MigrationError(BAD_FORMAT)
+        return data
 
     try:
         fields = [
@@ -448,7 +464,7 @@ def read_decisions(path: Path) -> Decisions:
             for r in rows(SHEET_FIELDS, FIELD_HEADERS)
         ]
         values = [
-            ValueDecision(str(r[0]), value_key(r[1]) or "", value_key(r[2]), int(r[3]))
+            ValueDecision(str(r[0]), value_key(r[1]) or "", value_key(r[2]), int(r[3] or 0))
             for r in rows(SHEET_VALUES, VALUE_HEADERS)
         ]
         matches = []

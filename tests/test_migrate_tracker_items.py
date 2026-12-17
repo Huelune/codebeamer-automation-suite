@@ -9,6 +9,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pandas as pd
 from openpyxl import Workbook
@@ -366,3 +367,62 @@ class DecisionFileTest(unittest.TestCase):
     def test_paths(self) -> None:
         self.assertEqual(script.decision_path(Path("x/secret.xlsx")), Path("x/secret_결정표.xlsx"))
         self.assertEqual(script.upload_path(Path("x/secret.xlsx")), Path("x/secret_B업로드.xlsx"))
+
+    def written(self) -> Any:
+        script.write_decisions(self.path, self.decisions, self.b)
+        return load_workbook(self.path)
+
+    def test_trailing_empty_rows_are_ignored(self) -> None:
+        wb = self.written()
+        for name in ("필드", "값", "매칭"):
+            wb[name].cell(row=wb[name].max_row + 3, column=1).fill = script.EDIT_FILL
+        wb.save(self.path)
+        self.assertEqual(script.read_decisions(self.path), self.decisions)
+
+    def test_blank_middle_row_raises_fixed_message(self) -> None:
+        wb = self.written()
+        for col in range(1, 6):
+            wb["매칭"].cell(row=3, column=col).value = None
+        wb.save(self.path)
+        with self.assertRaises(script.MigrationError) as ctx:
+            script.read_decisions(self.path)
+        self.assertEqual(str(ctx.exception), script.BAD_FORMAT)
+        self.assertIn("중간에 빈 행", script.BAD_FORMAT)
+
+    def test_garbage_file_raises_without_name(self) -> None:
+        for name, data in (("secret_bad.xlsx", b"not a zip"), ("secret_empty.xlsx", b""), ("secret.txt", b"x")):
+            bad = self.dir / name
+            bad.write_bytes(data)
+            with self.assertRaises(script.MigrationError) as ctx:
+                script.read_decisions(bad)
+            self.assertNotIn("secret", str(ctx.exception))
+
+    def test_numeric_cells_read_as_ruled(self) -> None:
+        wb = self.written()
+        wb["값"]["C2"] = 3
+        wb["값"]["D3"] = None
+        wb["매칭"]["A2"] = 2.0
+        wb.save(self.path)
+        read = script.read_decisions(self.path)
+        self.assertEqual((read.values[0].new_value, read.values[1].count, read.matches[0].a_row), ("3", 0, 2))
+
+    def test_save_failure_keeps_original_and_cleans_temp(self) -> None:
+        script.write_decisions(self.path, self.decisions, self.b)
+        before = self.path.read_bytes()
+        self.decisions.fields.clear()
+        with (
+            mock.patch.object(script.os, "replace", side_effect=PermissionError),
+            self.assertRaises(PermissionError),
+        ):
+            script.write_decisions(self.path, self.decisions, self.b)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name != "b.xlsx"], [self.path.name])
+
+    def test_validations_and_fills(self) -> None:
+        wb = self.written()
+        field_formulas = [v.formula1 for v in wb["필드"].data_validations.dataValidation]
+        self.assertIn('"예,아니오"', field_formulas)
+        self.assertEqual([v.formula1 for v in wb["매칭"].data_validations.dataValidation], ['"덮어씀,새로 만듦,중복"'])
+        for ref in ("C2", "D2"):
+            self.assertEqual(wb["매칭"][ref].fill.fgColor.rgb, "00FFF2CC")
+        self.assertNotEqual(wb["매칭"]["A2"].fill.fgColor.rgb, "00FFF2CC")
