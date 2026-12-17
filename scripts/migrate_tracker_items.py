@@ -14,6 +14,7 @@ import traceback
 import warnings
 import zipfile
 from collections import Counter
+from collections.abc import Iterator
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import NoReturn
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl import load_workbook
+from openpyxl.styles import Alignment
 from openpyxl.styles import PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.escape import unescape
@@ -79,6 +81,97 @@ def value_key(value: Any) -> str | None:
         value = unescape(value).replace("\r\n", "\n").replace("\r", "\n").strip()
         return value or None
     return str(value)
+
+
+EXCEL_OPEN_FAILED = (
+    "{side} 파일을 Excel로 열지 못했습니다({kind}) -> Excel에서 열리는지 확인하고, 안 되면 DRM을 해제해 주세요"
+)
+
+
+def copy_through_excel(
+    source: Path, target: Path, *, indent: bool, sheet: str | int, header_row: int, summary_col: str | None
+) -> None:
+    """설치된 Excel로 연 통합 문서의 모든 시트 값을 target에 옮긴다.
+
+    indent이면 sheet의 Summary 칸 들여쓰기(계층)도 옮긴다. summary_col이 None이면 read_export처럼 이름으로 찾는다.
+    글꼴·채우기·열 너비는 옮기지 않는다.
+    """
+    app = ExcelReader._create_xlwings_app()
+    book = None
+    try:
+        book = app.books.open(str(source), read_only=True)
+        out = Workbook()
+        out.remove(out.worksheets[0])
+        for xl_sheet in book.sheets:
+            ws = out.create_sheet(xl_sheet.name)
+            used = xl_sheet.used_range
+            rows = ExcelReader._normalize_xlwings_matrix(
+                used.value, row_count=int(used.rows.count), column_count=int(used.columns.count)
+            )
+            for row, values in enumerate(rows, start=int(used.row)):
+                for col, value in enumerate(values, start=int(used.column)):
+                    if value is None:
+                        continue
+                    if isinstance(value, float) and value.is_integer():
+                        value = int(value)  # Excel은 정수도 실수로 준다
+                    cell = ws.cell(row=row, column=col, value=value)
+                    if isinstance(value, str):
+                        cell.data_type = "s"  # '='로 시작해도 수식이 되지 않게
+        if indent:
+            with contextlib.suppress(ValueError):  # 시트가 없으면 read_export가 안내한다
+                ws = ExcelReader._resolve_openpyxl_sheet(out, sheet)
+                headers = [value_key(cell.value) for cell in ws[header_row]]
+                summary_at = next(
+                    (
+                        i
+                        for i, name in enumerate(headers, start=1)
+                        if name is not None and (name == summary_col if summary_col else name.casefold() == "summary")
+                    ),
+                    None,
+                )
+                if summary_at is not None:
+                    xl_sheet = book.sheets[out.worksheets.index(ws)]
+                    for row in range(header_row + 1, ws.max_row + 1):
+                        cell = ws.cell(row=row, column=summary_at)
+                        level = int(xl_sheet.range((row, summary_at)).api.IndentLevel or 0) if cell.value else 0
+                        if level:
+                            cell.alignment = Alignment(indent=level)
+        out.save(target)
+    finally:
+        if book is not None:
+            with contextlib.suppress(Exception):  # Excel 정리 실패는 결과에 영향이 없다
+                book.close()
+        app.quit()
+
+
+@contextlib.contextmanager
+def readable_xlsx(
+    path: Path,
+    side: str,
+    *,
+    indent: bool = False,
+    sheet: str | int = 0,
+    header_row: int = 1,
+    summary_col: str | None = None,
+) -> Iterator[Path]:
+    """openpyxl로 읽을 수 있는 경로를 준다.
+
+    DRM으로 암호화된 .xlsx는 zip이 아니라 openpyxl이 못 연다. 그때만 설치된 Excel로 열어 값을 임시 사본에 옮기고,
+    with가 끝나면 사본을 지운다. 나머지 인자는 copy_through_excel과 같다.
+    """
+    if not path.is_file() or path.suffix.lower() != ".xlsx" or zipfile.is_zipfile(path):
+        yield path  # 없는 파일·다른 형식은 원래 검사가 안내한다
+        return
+    with tempfile.TemporaryDirectory(prefix="migrate_") as folder:
+        plain = Path(folder) / "plain.xlsx"
+        try:
+            copy_through_excel(
+                path, plain, indent=indent, sheet=sheet, header_row=header_row, summary_col=summary_col
+            )
+        except Exception as exc:  # COM 오류 모양이 여러 가지라 모두 받는다. 원문은 로그 파일에만 쓴다
+            write_log()
+            raise MigrationError(EXCEL_OPEN_FAILED.format(side=side, kind=type(exc).__name__)) from exc
+        yield plain
 
 
 def read_export(
@@ -527,7 +620,8 @@ def _id_or_none(cell: Any) -> int | None:
 def read_decisions(path: Path) -> Decisions:
     """결정표를 읽는다. 목록 i번째가 시트 i+2행이다."""
     try:
-        workbook = load_workbook(path, data_only=True)
+        with readable_xlsx(path, "결정표") as plain:
+            workbook = load_workbook(plain, data_only=True)
     except (
         KeyError,
         ValueError,
@@ -766,6 +860,13 @@ def write_upload_file(
 
 
 LOG_NAME = "migrate_tracker_items.log"
+
+
+def write_log() -> None:
+    """처리 중인 예외의 원문을 %TEMP%의 로그 파일에 쓴다. 화면에는 찍지 않는다."""
+    with contextlib.suppress(OSError):
+        (Path(tempfile.gettempdir()) / LOG_NAME).write_text(traceback.format_exc(), encoding="utf-8")
+
 NO_DECISIONS = "결정표가 없습니다 -> analyze를 먼저 돌려 주세요"
 MAX_STOP_KINDS = 10
 MAX_STOP_ROWS = 5
@@ -823,8 +924,15 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
 
 
 def run_convert(
-    a_path: Path, a: ExportSheet, b: ExportSheet, decisions: Decisions, sheet: str | int, header_row: int
+    a_path: Path,
+    a_source: Path,
+    a: ExportSheet,
+    b: ExportSheet,
+    decisions: Decisions,
+    sheet: str | int,
+    header_row: int,
 ) -> int:
+    """a_source는 A 칸을 읽을 파일이다. DRM 문서면 Excel로 옮긴 임시 사본이고, 결과는 a_path 옆에 쓴다."""
     problems = check_decisions(decisions, a, b)
     if problems:
         print(f"[변환 멈춤] 결정표에서 고칠 곳 {len(problems)}건")
@@ -840,7 +948,7 @@ def run_convert(
             print(f"  {kind}: {len(same)}건 ({where})")
         print("결정표를 고친 뒤 convert를 다시 돌려 주세요.")
         return 1
-    s = write_upload_file(a_path, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=header_row)
+    s = write_upload_file(a_source, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=header_row)
     print(f"[변환] 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}")
     print(
         f"  열: 옮김 {s.columns_kept}, 버림 {s.columns_dropped} / "
@@ -858,12 +966,20 @@ def run(args: argparse.Namespace) -> int:
     sheet: str = args.sheet  # 이름을 먼저, 없으면 순번으로 찾는다(_resolve_openpyxl_sheet)
     if args.command == "convert" and not decision_path(a_path).exists():
         raise MigrationError(NO_DECISIONS)
-    a = load_export(a_path, "A", sheet, args.header_row, args.summary_column)
-    b = load_export(b_path, "B", sheet, args.header_row, args.summary_column)
-    if args.command == "analyze":
-        run_analyze(a_path, a, b)
-        return 0
-    return run_convert(a_path, a, b, read_decisions(decision_path(a_path)), sheet, args.header_row)
+    with contextlib.ExitStack() as stack:  # DRM 문서의 임시 사본은 명령이 끝날 때까지 둔다
+        a_source = stack.enter_context(
+            readable_xlsx(
+                a_path, "A", indent=True, sheet=sheet, header_row=args.header_row, summary_col=args.summary_column
+            )
+        )
+        a = load_export(a_source, "A", sheet, args.header_row, args.summary_column)
+        b_source = stack.enter_context(readable_xlsx(b_path, "B"))
+        b = load_export(b_source, "B", sheet, args.header_row, args.summary_column)
+        if args.command == "analyze":
+            run_analyze(a_path, a, b)
+            return 0
+        decisions = read_decisions(decision_path(a_path))
+        return run_convert(a_path, a_source, a, b, decisions, sheet, args.header_row)
 
 
 USAGE_ERROR = "명령 형식이 맞지 않습니다 -> 예: analyze A.xlsx B.xlsx (옵션은 -h)"
@@ -899,8 +1015,7 @@ def main(argv: list[str] | None = None) -> int:
             print("실패: 파일이 다른 프로그램에서 열려 있습니다 -> Excel에서 닫고 다시 실행해 주세요")
             return 1
         except Exception as exc:  # 예상 밖 오류: 원문은 로그 파일에만 쓴다
-            with contextlib.suppress(OSError):
-                (Path(tempfile.gettempdir()) / LOG_NAME).write_text(traceback.format_exc(), encoding="utf-8")
+            write_log()
             print(f"실패: 예상하지 못한 오류({type(exc).__name__}) -> 자세한 내용은 %TEMP%\\{LOG_NAME}")
             return 2
 
