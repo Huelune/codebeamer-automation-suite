@@ -211,20 +211,25 @@ def _list_len(value: Any) -> int:
     return len(value) if isinstance(value, list) else 0
 
 
+def _b_record_id(b: ExportSheet, record: pd.Series) -> int | None:
+    """B 레코드의 id. 없거나 숫자가 아니면 None."""
+    if b.id_col is None:
+        return None
+    values = record[b.id_col]
+    text = HierarchyProcessor._item_id_text(values[0]) if isinstance(values, list) and values else None
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
 def _b_ids_by_summary(b: ExportSheet) -> dict[str, list[int]]:
     ids: dict[str, list[int]] = {}
-    if b.id_col is None:
-        return ids
     for _, record in b.records.iterrows():
         key = value_key(record[b.summary_col])
-        values = record[b.id_col]
-        text = HierarchyProcessor._item_id_text(values[0]) if isinstance(values, list) and values else None
-        if key is None or text is None:
-            continue
-        try:
-            ids.setdefault(key, []).append(int(text))
-        except ValueError:
-            continue
+        item_id = _b_record_id(b, record)
+        if key is not None and item_id is not None:
+            ids.setdefault(key, []).append(item_id)
     return ids
 
 
@@ -482,3 +487,66 @@ def read_decisions(path: Path) -> Decisions:
     except (TypeError, ValueError) as exc:
         raise MigrationError(BAD_FORMAT) from exc
     return Decisions(fields, values, matches)
+
+
+FIELD_UNKNOWN_B = "필드: B 파일에 없는 B 열 이름"
+FIELD_DUP_B = "필드: 두 A 열이 같은 B 열을 가리킴"
+FIELD_STALE = "필드: 값 비교 뒤 B 열이 바뀜 -> analyze를 다시 돌려 주세요"
+FIELD_A_CHANGED = "필드: A 파일 열과 맞지 않음 -> analyze를 다시 돌려 주세요"
+MATCH_STALE = "매칭: A 파일 레코드와 맞지 않음 -> analyze를 다시 돌려 주세요"
+MATCH_DUP = "매칭: 중복이 남아 있음 -> B id를 적고 덮어씀으로 바꾸거나 새로 만듦으로 바꿔 주세요"
+MATCH_NO_ID = "매칭: 덮어씀인데 B id가 비었거나 B 파일에 없음"
+MATCH_SAME_ID = "매칭: 같은 B id를 두 레코드가 씀"
+MATCH_BAD_ACTION = "매칭: 처리 칸이 덮어씀·새로 만듦·중복이 아님"
+MATCH_NO_SUMMARY = "매칭: Summary가 없는 레코드"
+
+
+@dataclass(frozen=True)
+class Problem:
+    kind: str
+    sheet: str
+    row: int  # 결정표 행 번호, 시트 전체 문제면 1
+
+
+def check_decisions(decisions: Decisions, a: ExportSheet, b: ExportSheet) -> list[Problem]:
+    """변환 전에 결정표를 검사한다. 필드 시트 문제가 먼저, 시트 안에서는 전체 문제, 행 순서다."""
+    problems: list[Problem] = []
+
+    a_cols = Counter(name for name in a.headers if name != a.id_col and name != a.summary_col)
+    if Counter(f.a_col for f in decisions.fields) != a_cols:
+        problems.append(Problem(FIELD_A_CHANGED, SHEET_FIELDS, 1))
+    candidates = set(b_candidate_headers(b))
+    b_count = Counter(f.b_col.casefold() for f in decisions.fields if f.b_col is not None)
+    for index, field in enumerate(decisions.fields):
+        row = index + 2
+        if field.b_col is not None and field.b_col not in candidates:
+            problems.append(Problem(FIELD_UNKNOWN_B, SHEET_FIELDS, row))
+        if field.b_col is not None and b_count[field.b_col.casefold()] >= 2:
+            problems.append(Problem(FIELD_DUP_B, SHEET_FIELDS, row))
+        if field.compare and field.b_col != field.compared_b_col:
+            problems.append(Problem(FIELD_STALE, SHEET_FIELDS, row))
+
+    a_records = Counter(
+        (int(row), value_key(summary))
+        for row, summary in zip(a.records["_start_excel_row"], a.records[a.summary_col], strict=True)
+    )
+    if Counter((m.a_row, m.summary) for m in decisions.matches) != a_records:
+        problems.append(Problem(MATCH_STALE, SHEET_MATCHES, 1))
+    b_ids = {item_id for _, record in b.records.iterrows() if (item_id := _b_record_id(b, record)) is not None}
+    used = Counter(m.b_id for m in decisions.matches if m.action == ACTION_OVERWRITE and m.b_id is not None)
+    for index, match in enumerate(decisions.matches):
+        row = index + 2
+        if match.action not in (ACTION_OVERWRITE, ACTION_CREATE, ACTION_DUPLICATE):
+            problems.append(Problem(MATCH_BAD_ACTION, SHEET_MATCHES, row))
+            if match.summary is None:
+                problems.append(Problem(MATCH_NO_SUMMARY, SHEET_MATCHES, row))
+            continue
+        if match.action == ACTION_DUPLICATE:
+            problems.append(Problem(MATCH_DUP, SHEET_MATCHES, row))
+        if match.action == ACTION_OVERWRITE and (match.b_id is None or match.b_id not in b_ids):
+            problems.append(Problem(MATCH_NO_ID, SHEET_MATCHES, row))
+        if match.summary is None:
+            problems.append(Problem(MATCH_NO_SUMMARY, SHEET_MATCHES, row))
+        if match.action == ACTION_OVERWRITE and match.b_id is not None and used[match.b_id] >= 2:
+            problems.append(Problem(MATCH_SAME_ID, SHEET_MATCHES, row))
+    return problems

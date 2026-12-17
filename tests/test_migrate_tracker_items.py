@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
 import tempfile
@@ -426,3 +427,71 @@ class DecisionFileTest(unittest.TestCase):
         for ref in ("C2", "D2"):
             self.assertEqual(wb["매칭"][ref].fill.fgColor.rgb, "00FFF2CC")
         self.assertNotEqual(wb["매칭"]["A2"].fill.fgColor.rgb, "00FFF2CC")
+
+
+class CheckDecisionsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.a_rows = [[1, "one", "x", "p"], [2, "two", "y", "q"], [3, "three", "z", "r"]]
+        self.a, self.b = self.read(self.a_rows)
+        self.decisions, _ = script.analyze(self.a, self.b)
+
+    def read(self, a_rows: list[list[Any]]) -> tuple[Any, Any]:
+        headers = ["ID", "Summary", "st", "other"]
+        a_path = write_export(self.dir / "a.xlsx", headers, a_rows)
+        b_path = write_export(self.dir / "b.xlsx", headers, [[101, "one", "x", "p"], [102, "two", "y", "q"]])
+        options: dict[str, Any] = {"sheet": 0, "header_row": 1, "summary_col": None}
+        a = script.read_export(a_path, side="A", with_hierarchy=True, **options)
+        b = script.read_export(b_path, side="B", with_hierarchy=False, **options)
+        return a, b
+
+    def broken(self, *, fields: Any = None, matches: Any = None) -> list[Any]:
+        decisions = dataclasses.replace(
+            self.decisions,
+            fields=fields if fields is not None else self.decisions.fields,
+            matches=matches if matches is not None else self.decisions.matches,
+        )
+        return script.check_decisions(decisions, self.a, self.b)
+
+    def test_clean_decisions_have_no_problems(self) -> None:
+        self.assertEqual(self.broken(), [])
+
+    def test_each_problem_kind(self) -> None:
+        f, m = self.decisions.fields, self.decisions.matches
+        replace = dataclasses.replace
+        cases = [
+            (script.FIELD_UNKNOWN_B, "필드", 2, {"fields": [replace(f[0], b_col="nope", compare=False), f[1]]}),
+            (script.FIELD_DUP_B, "필드", 3, {"fields": [f[0], replace(f[1], b_col="ST")]}),
+            (script.FIELD_STALE, "필드", 2, {"fields": [replace(f[0], compared_b_col="old"), f[1]]}),
+            (script.FIELD_A_CHANGED, "필드", 1, {"fields": f[:1]}),
+            (script.MATCH_STALE, "매칭", 1, {"matches": m[:2]}),
+            (script.MATCH_DUP, "매칭", 4, {"matches": [m[0], m[1], replace(m[2], action="중복")]}),
+            (script.MATCH_NO_ID, "매칭", 2, {"matches": [replace(m[0], b_id=999), m[1], m[2]]}),
+            (script.MATCH_SAME_ID, "매칭", 3, {"matches": [m[0], replace(m[1], b_id=101), m[2]]}),
+            (script.MATCH_BAD_ACTION, "매칭", 4, {"matches": [m[0], m[1], replace(m[2], action="foo")]}),
+            (script.MATCH_NO_SUMMARY, "매칭", 4, {"matches": [m[0], m[1], replace(m[2], summary=None)]}),
+        ]
+        for kind, sheet, row, changes in cases:
+            with self.subTest(kind=kind):
+                self.assertIn(script.Problem(kind, sheet, row), self.broken(**changes))
+
+    def test_problems_are_ordered_and_not_repeated(self) -> None:
+        f, m = self.decisions.fields, self.decisions.matches
+        matches = [dataclasses.replace(m[0], b_id=101), dataclasses.replace(m[1], b_id=101), m[2]]
+        fields = [dataclasses.replace(f[0], b_col="nope"), f[1]]
+        self.assertEqual(
+            self.broken(fields=fields, matches=matches),
+            [
+                script.Problem(script.FIELD_UNKNOWN_B, "필드", 2),
+                script.Problem(script.FIELD_STALE, "필드", 2),
+                script.Problem(script.MATCH_SAME_ID, "매칭", 2),
+                script.Problem(script.MATCH_SAME_ID, "매칭", 3),
+            ],
+        )
+
+    def test_changed_a_file_is_stale(self) -> None:
+        a, _ = self.read([*self.a_rows, [4, "four", "x", "p"]])
+        problems = script.check_decisions(self.decisions, a, self.b)
+        self.assertIn(script.Problem(script.MATCH_STALE, "매칭", 1), problems)
