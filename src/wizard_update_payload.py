@@ -22,10 +22,12 @@ class WizardUpdatePayloadService:
         build_row_item: Callable[..., Any],
         serialize_payload_value: Callable[[Any], Any],
         raise_payload_error: Callable[..., None],
+        blank_clear_values: Callable[[pd.Series, int], tuple[dict[str, Any], list[dict[str, Any]]]],
     ) -> None:
         self.state = state
         self.client = client
         self._build_row_item = build_row_item
+        self._blank_clear_values = blank_clear_values
         self._serialize_payload_value = serialize_payload_value
         self._raise_payload_error = raise_payload_error
 
@@ -409,8 +411,8 @@ class WizardUpdatePayloadService:
         duplicate_item_ids: set[int],
         fetch_existing_item: bool,
         target_item_id: int | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        """단일 업데이트 행의 대상 id와 PUT payload를 계산한다."""
+    ) -> tuple[int, dict[str, Any], int]:
+        """단일 업데이트 행의 대상 id, PUT payload, 빈칸으로 지우는 필드 수를 계산한다."""
         if target_item_id is None:
             target_item_id = self._resolve_update_target_item_id(
                 row,
@@ -427,10 +429,16 @@ class WizardUpdatePayloadService:
             operation="update",
         )
         partial_payload = self._serialize_payload_value(partial_item.to_dict())
+        builtin_clears, custom_clears = self._blank_clear_values(row, row_id)
+        # 빈 값(null, 빈 목록)은 모델 직렬화에서 빠지므로 직렬화한 뒤에 넣는다.
+        partial_payload.update(builtin_clears)
+        if custom_clears:
+            partial_payload["customFields"] = [*partial_payload.get("customFields", []), *custom_clears]
+        cleared_count = len(builtin_clears) + len(custom_clears)
 
         if not fetch_existing_item:
             partial_payload["id"] = int(target_item_id)
-            return int(target_item_id), partial_payload
+            return int(target_item_id), partial_payload, cleared_count
 
         existing_item = self._existing_item(
             target_item_id,
@@ -467,6 +475,6 @@ class WizardUpdatePayloadService:
             merged_payload[payload_key] = payload_value
 
         merged_payload["id"] = int(target_item_id)
-        return int(target_item_id), merged_payload
+        return int(target_item_id), merged_payload, cleared_count
 
 

@@ -908,3 +908,53 @@ class GuiRootItemPipelineServiceTest(unittest.TestCase):
             self.assertIsNone(root_item_name)
             self.assertEqual(root_field_values, {})
 
+    def test_validation_counts_blank_cells_that_clear_existing_values(self) -> None:
+        """수정 행에서 지울 칸 수를 조회 없이 센다. 생성 행과 값이 있는 칸은 세지 않는다."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "REQ.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "Main"
+            sheet.append(["id", "Summary", "담당자"])
+            sheet.append([None, "REQ-001", None])
+            sheet.append([101, "REQ-101", None])
+            sheet.append([102, "REQ-102", "Kim"])
+            workbook.save(path)
+            workbook.close()
+
+            service = GuiUploadPipelineService(
+                client_factory=UpsertModeFakeClient,
+                excel_service=GuiExcelService(reader_cls=FakeExcelReader),
+                reader_cls=FakeExcelReader,
+            )
+            settings = GuiSettings(
+                base_url="https://example.com/cb",
+                username="user",
+                password="secret",
+                default_project_id="10",
+                default_tracker_id="1000",
+                excel_header_row=1,
+                summary_column="Summary",
+                excel_sheet_name="Main",
+                upload_mode="upsert",
+            )
+            file_state = {
+                "file_path": str(path),
+                "file_paths": [str(path)],
+                "preview_file_path": str(path),
+                "sheet_name": "Main",
+                "header_row": 1,
+                "summary_column": "Summary",
+            }
+            mapping = {"Summary": "Summary", "담당자": "담당자"}
+            mapping_context = service.prepare_mapping_context(settings, file_state)
+
+            off_context = service.validate_mapping(mapping_context, mapping)
+            mapping_context.clear_blank_on_update = True
+            UpsertModeFakeClient.reset_calls()
+            on_context = service.validate_mapping(mapping_context, mapping)
+
+            self.assertNotIn("blank_clear_cells", off_context.summary_stats)
+            self.assertFalse(on_context.has_blocking_issues)
+            self.assertEqual(on_context.summary_stats["blank_clear_cells"], 1)
+            self.assertEqual(UpsertModeFakeClient.all_get_item_calls, [])

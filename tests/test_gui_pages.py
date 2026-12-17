@@ -351,6 +351,38 @@ class GuiPagesUploadPageTest(unittest.TestCase):
             page.close()
             self._app.setStyleSheet(previous_stylesheet)
 
+    def test_clear_blank_option_is_shown_only_when_rows_can_be_updated(self) -> None:
+        schema_df = pd.DataFrame([
+            {"field_name": "Summary", "field_type": "TextField", "multiple_values": False, "is_supported": True}
+        ])
+        validated: list[object] = []
+        page = create_mapping_page(lambda *args: validated.append(args))
+        try:
+            self.assertIsNone(page.get_clear_blank_on_update())
+
+            for upload_mode, saved, visible in (("create", False, False), ("upsert", True, True)):
+                page.load_context(
+                    upload_mode,
+                    ["Summary"],
+                    schema_df,
+                    {"Summary": "Summary"},
+                    {"Summary": {"create": True, "update": True}},
+                    [],
+                    {},
+                    {},
+                    {},
+                    clear_blank_on_update=saved,
+                )
+                page.show()
+                self._app.processEvents()
+                self.assertEqual(page.clear_blank_checkbox.isVisible(), visible)
+                self.assertEqual(page.get_clear_blank_on_update(), saved)
+
+            page.clear_blank_checkbox.click()
+            self.assertFalse(page.get_clear_blank_on_update())
+        finally:
+            page.close()
+
     def test_root_item_page_is_a_concrete_widget_subclass(self) -> None:
         page = create_root_item_page(lambda *_args: None)
 

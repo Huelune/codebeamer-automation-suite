@@ -56,6 +56,8 @@ class MappingContext:
     root_item_config: dict[str, Any]
     existing_item_cache: dict[int, dict[str, Any]]
     batch_duplicate_update_item_ids: set[int]
+    # 업로드 옵션 '덮어쓸 때 빈칸이면 기존 값 지우기'
+    clear_blank_on_update: bool = False
 
 
 @dataclass

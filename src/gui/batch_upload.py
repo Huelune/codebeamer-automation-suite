@@ -462,6 +462,7 @@ class BatchUploadService:
         wizard.select_project(int(settings.default_project_id))
         wizard.select_tracker(int(settings.default_tracker_id))
         wizard.state.upload_mode = normalize_gui_upload_mode(mapping_context.upload_mode)
+        wizard.state.clear_blank_on_update = bool(mapping_context.clear_blank_on_update)
 
         schema = mapping_context.wizard.state.schema
         if schema is None:

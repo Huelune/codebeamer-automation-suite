@@ -66,6 +66,7 @@ class CodebeamerUploadWizard(
             build_row_item=self.item_builder._build_row_item,
             serialize_payload_value=self.item_builder._serialize_payload_value,
             raise_payload_error=self.item_builder._raise_payload_error,
+            blank_clear_values=self.item_builder._blank_clear_values,
         )
         self.payload_cache = WizardPayloadCacheService(
             state=self.state,

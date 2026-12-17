@@ -18,6 +18,7 @@ class WizardUpdatePayloadServiceTest(unittest.TestCase):
             build_row_item=Mock(),
             serialize_payload_value=lambda value: value,
             raise_payload_error=Mock(),
+            blank_clear_values=Mock(return_value=({}, [])),
         )
 
     def test_parse_update_item_id_accepts_excel_integer_float(self) -> None:

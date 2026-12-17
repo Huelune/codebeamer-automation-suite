@@ -148,6 +148,8 @@ class GuiWorkflowPreset:
     selected_default_values: dict[str, str] = field(default_factory=dict)
     selected_default_value_modes: dict[str, OperationScope] = field(default_factory=dict)
     selected_tracker_item_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 업로드 옵션 '덮어쓸 때 빈칸이면 기존 값 지우기'. 이 키가 없는 예전 preset은 꺼짐이다.
+    clear_blank_on_update: bool = False
 
 
 class KeyringCredentialStore:
@@ -678,6 +680,7 @@ class GuiSettingsStore:
                 for key, value in self._dict_payload(payload.get("selected_tracker_item_settings")).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            clear_blank_on_update=payload.get("clear_blank_on_update") is True,
         )
 
     def _workflow_preset_payload(self, preset: GuiWorkflowPreset) -> dict[str, Any]:
@@ -728,6 +731,7 @@ class GuiSettingsStore:
                 for key, value in dict(preset.selected_tracker_item_settings or {}).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            "clear_blank_on_update": bool(preset.clear_blank_on_update),
         }
 
     def _tracker_workflow_preset_payload(
@@ -781,6 +785,7 @@ class GuiSettingsStore:
                 for key, value in dict(preset.selected_tracker_item_settings or {}).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            "clear_blank_on_update": bool(preset.clear_blank_on_update),
         }
 
     def save_workflow_preset(self, preset: GuiWorkflowPreset) -> None:
