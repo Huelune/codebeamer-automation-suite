@@ -154,6 +154,9 @@ VALUE_COMPARE_MAX_DISTINCT = 50
 NOTE_MOVED = "B의 지금 위치에 덮어씀(A의 부모가 새 아이템)"
 NOTE_NO_SUMMARY = "Summary 없음"
 NOTE_MULTI = "여러 값이 값 하나 필드로 감: "
+NOTE_B_CHANGED = "B가 바뀜: 이 결정을 다시 확인해 주세요"
+NOTE_A_DUP = "A 안에 같은 Summary 여러 건"
+MAX_NOTE_IDS = 10
 
 
 @dataclass
@@ -162,6 +165,9 @@ class FieldDecision:
     b_col: str | None  # None이면 버린다
     compare: bool
     compared_b_col: str | None
+    # 도구가 마지막으로 낸 제안. 현재 값과 다르면 사용자가 고친 것이다. 기본값은 제안 없음(= 고친 것으로 본다)
+    suggested_b_col: str | None = None
+    suggested_compare: bool = False
 
 
 @dataclass
@@ -179,6 +185,8 @@ class MatchDecision:
     b_id: int | None
     action: str
     note: str
+    suggested_b_id: int | None = None
+    suggested_action: str = ""
 
 
 @dataclass
@@ -202,6 +210,7 @@ class AnalyzeStats:
     values_to_check: int
     value_columns: int
     multi_value: int
+    recheck: int
 
 
 def b_candidate_headers(b: ExportSheet) -> list[str]:
@@ -252,19 +261,24 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
     multi_cols: dict[int, list[str]] = {}
     for a_col in (name for name in a.headers if name != a.id_col and name != a.summary_col):
         old = prev_fields.get(a_col)
-        if old is not None:
-            b_col, compare = old.b_col, old.compare and old.b_col is not None
-        else:
-            b_col = None
-            if a_col.casefold() != "parent":
-                b_col = next((name for name in candidates if name.casefold() == a_col.casefold()), None)
         a_keys = Counter(_cell_keys(a.rows, a_col))
+        suggested_b: str | None = None
+        if a_col.casefold() != "parent":
+            suggested_b = next((name for name in candidates if name.casefold() == a_col.casefold()), None)
+        suggested_compare = (
+            suggested_b is not None
+            and len(set(a_keys) | set(_cell_keys(b.rows, suggested_b))) <= VALUE_COMPARE_MAX_DISTINCT
+        )
+        if old is not None and (old.b_col, old.compare) != (old.suggested_b_col, old.suggested_compare):
+            b_col, compare = old.b_col, old.compare and old.b_col is not None  # 사용자가 고친 결정
+        else:
+            b_col, compare = suggested_b, suggested_compare
         # 사용자가 결정표에 적은 B 열이 B에 없으면 값은 그대로 두고 비교·경고만 건너뛴다
         known = b_col in candidates
         b_keys = set(_cell_keys(b.rows, b_col)) if known and b_col is not None else set()
-        if old is None:
-            compare = b_col is not None and len(set(a_keys) | b_keys) <= VALUE_COMPARE_MAX_DISTINCT
-        field = FieldDecision(a_col, b_col, compare, b_col if compare and known else None)
+        field = FieldDecision(
+            a_col, b_col, compare, b_col if compare and known else None, suggested_b, suggested_compare
+        )
         fields.append(field)
         if compare and known:
             for a_value, count in a_keys.items():
@@ -286,22 +300,34 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
     a_keys_per_record = [value_key(value) for value in a.records[a.summary_col]]
     a_key_counts = Counter(key for key in a_keys_per_record if key is not None)
     matches: list[MatchDecision] = []
+    recheck = 0
     for (_, record), key in zip(a.records.iterrows(), a_keys_per_record, strict=True):
         a_row = int(record["_start_excel_row"])
         found = b_ids.get(key, []) if key is not None else []
-        b_id: int | None = None
+        notes: list[str] = []
+        suggested_id: int | None = None
         if key is None:
-            action = ACTION_CREATE
+            suggested_action = ACTION_CREATE
+            notes.append(NOTE_NO_SUMMARY)
         elif a_key_counts[key] >= 2 or len(found) >= 2:
-            action = ACTION_DUPLICATE
+            suggested_action = ACTION_DUPLICATE
         elif found:
-            action, b_id = ACTION_OVERWRITE, found[0]
+            suggested_action, suggested_id = ACTION_OVERWRITE, found[0]
         else:
-            action = ACTION_CREATE
-        before_match = prev_matches.get((a_row, key))
-        if before_match is not None:
-            action, b_id = before_match.action, before_match.b_id
-        matches.append(MatchDecision(a_row, key, b_id, action, NOTE_NO_SUMMARY if key is None else ""))
+            suggested_action = ACTION_CREATE
+        if key is not None and a_key_counts[key] >= 2:
+            notes.append(NOTE_A_DUP)
+        if len(found) >= 2:
+            rest = f" 외 {len(found) - MAX_NOTE_IDS}" if len(found) > MAX_NOTE_IDS else ""
+            notes.append(f"B에 같은 Summary 여러 건: {', '.join(map(str, found[:MAX_NOTE_IDS]))}{rest}")
+        b_id, action = suggested_id, suggested_action
+        prev = prev_matches.get((a_row, key))
+        if prev is not None and (prev.b_id, prev.action) != (prev.suggested_b_id, prev.suggested_action):
+            b_id, action = prev.b_id, prev.action  # 사용자가 고친 결정
+            if (suggested_id, suggested_action) != (prev.suggested_b_id, prev.suggested_action):
+                notes.append(NOTE_B_CHANGED)
+                recheck += 1
+        matches.append(MatchDecision(a_row, key, b_id, action, " / ".join(notes), suggested_id, suggested_action))
 
     row_ids = [int(value) for value in a.records["_row_id"]]
     _, moved = plan_output_order(a.records, {row_id: m.action for row_id, m in zip(row_ids, matches, strict=True)})
@@ -327,6 +353,7 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         values_to_check=len(values),
         value_columns=len({v.a_col for v in values}),
         multi_value=len(multi_cols),
+        recheck=recheck,
     )
     return Decisions(fields, values, matches), stats
 
@@ -335,9 +362,9 @@ SHEET_FIELDS = "필드"
 SHEET_VALUES = "값"
 SHEET_MATCHES = "매칭"
 SHEET_LISTS = "_목록"
-FIELD_HEADERS = ["A 열", "B 열", "값 비교", "비교한 B 열"]
+FIELD_HEADERS = ["A 열", "B 열", "값 비교", "비교한 B 열", "제안 B 열", "제안 값 비교"]
 VALUE_HEADERS = ["A 열", "A 값", "바꿀 값", "건수"]
-MATCH_HEADERS = ["A 행", "A Summary", "B id", "처리", "비고"]
+MATCH_HEADERS = ["A 행", "A Summary", "B id", "처리", "비고", "제안 B id", "제안 처리"]
 EDIT_FILL = PatternFill("solid", fgColor="FFF2CC")
 BAD_FORMAT = (
     "결정표 양식이 맞지 않습니다 -> 중간에 빈 행이나 지운 칸이 있는지 확인해 주세요. "
@@ -398,7 +425,10 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
         put(fields_ws, r, 2, f.b_col, edit=True)
         put(fields_ws, r, 3, "예" if f.compare else "아니오", edit=True)
         put(fields_ws, r, 4, f.compared_b_col)
-    fields_ws.column_dimensions["D"].hidden = True
+        put(fields_ws, r, 5, f.suggested_b_col)
+        put(fields_ws, r, 6, "예" if f.suggested_compare else "아니오")
+    for col in "DEF":
+        fields_ws.column_dimensions[col].hidden = True
     if candidates:
         b_list = DataValidation(type="list", formula1=f"'{SHEET_LISTS}'!$A$2:$A${len(candidates) + 1}")
         b_list.add(f"B2:B{max(len(decisions.fields) + 1, 2)}")
@@ -428,6 +458,10 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
         put(matches_ws, r, 3, m.b_id, edit=True)
         put(matches_ws, r, 4, m.action, edit=True)
         put(matches_ws, r, 5, m.note)
+        put(matches_ws, r, 6, m.suggested_b_id)
+        put(matches_ws, r, 7, m.suggested_action or None)
+    for col in "FG":
+        matches_ws.column_dimensions[col].hidden = True
     action_list = DataValidation(type="list", formula1=f'"{ACTION_OVERWRITE},{ACTION_CREATE},{ACTION_DUPLICATE}"')
     action_list.add(f"D2:D{max(len(decisions.matches) + 1, 2)}")
     matches_ws.add_data_validation(action_list)
@@ -444,6 +478,11 @@ def _save_workbook(workbook: Workbook, path: Path) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+def _id_or_none(cell: Any) -> int | None:
+    text = HierarchyProcessor._item_id_text(cell)
+    return int(text) if text is not None and text.isdigit() else None
 
 
 def read_decisions(path: Path) -> Decisions:
@@ -476,7 +515,14 @@ def read_decisions(path: Path) -> Decisions:
 
     try:
         fields = [
-            FieldDecision(str(r[0]), value_key(r[1]), value_key(r[2]) == "예", value_key(r[3]))
+            FieldDecision(
+                str(r[0]),
+                value_key(r[1]),
+                value_key(r[2]) == "예",
+                value_key(r[3]),
+                value_key(r[4]),
+                value_key(r[5]) == "예",
+            )
             for r in rows(SHEET_FIELDS, FIELD_HEADERS)
         ]
         values = [
@@ -485,14 +531,15 @@ def read_decisions(path: Path) -> Decisions:
         ]
         matches = []
         for r in rows(SHEET_MATCHES, MATCH_HEADERS):
-            text = HierarchyProcessor._item_id_text(r[2])
             matches.append(
                 MatchDecision(
                     int(r[0]),
                     value_key(r[1]),
-                    int(text) if text is not None and text.isdigit() else None,
+                    _id_or_none(r[2]),
                     (value_key(r[3]) or ""),
                     str(r[4] or ""),
+                    _id_or_none(r[5]),
+                    value_key(r[6]) or "",
                 )
             )
     except (TypeError, ValueError) as exc:
@@ -727,6 +774,8 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
         print(f"  경고: Summary 없는 레코드 {s.no_summary}건")
     if s.multi_value:
         print(f"  경고: 여러 값이 값 하나 필드로 감 {s.multi_value}건")
+    if s.recheck:
+        print(f"  경고: B가 바뀌어 다시 확인할 매칭 {s.recheck}건")
     print("결정표를 A 파일과 같은 폴더에 만들었습니다.")
     if s.duplicate:
         print(f"먼저 매칭 시트의 중복 {s.duplicate}건을 정해 주세요.")

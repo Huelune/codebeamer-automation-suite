@@ -270,7 +270,8 @@ class AnalyzeTest(unittest.TestCase):
         previous = script.Decisions(
             [
                 script.FieldDecision("secret_s", "secret_s", True, "secret_s"),
-                script.FieldDecision("secret_d", None, False, None),
+                # 도구는 secret_d를 B 열로 제안했지만 사용자가 비웠다
+                script.FieldDecision("secret_d", None, False, None, "secret_d", True),
             ],
             [script.ValueDecision("secret_s", "old", "Closed", 1)],
             [script.MatchDecision(2, "one", 999, "덮어씀", "")],
@@ -298,6 +299,52 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual((stats.a_records, stats.b_items), (5, 3))
         self.assertEqual((stats.overwrite, stats.create, stats.duplicate), (1, 1, 3))
 
+    def reanalyze_after_b_grows(self, edit: Any = None) -> tuple[Any, Any]:
+        """B에 Y(101)만 있을 때 분석·저장한 뒤, B에 X(102)와 둘째 Y(103)가 생기고 다시 분석한다."""
+        a_rows = [[1, "secretX"], [2, "secretY"]]
+        a, b = self.sheets(["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secretY"]])
+        first, _ = script.analyze(a, b)
+        self.assertEqual([(m.action, m.b_id) for m in first.matches], [("새로 만듦", None), ("덮어씀", 101)])
+        path = self.dir / "secret_결정표.xlsx"
+        script.write_decisions(path, first, b)
+        saved = script.read_decisions(path)
+        if edit is not None:
+            edit(saved)
+        a, b = self.sheets(
+            ["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secretY"], [102, "secretX"], [103, "secretY"]]
+        )
+        return script.analyze(a, b, saved)
+
+    def test_rerun_recomputes_untouched_automatic_decisions(self) -> None:
+        decisions, stats = self.reanalyze_after_b_grows()
+        self.assertEqual([(m.action, m.b_id) for m in decisions.matches], [("덮어씀", 102), ("중복", None)])
+        self.assertEqual(stats.recheck, 0)
+        self.assertNotIn(script.NOTE_B_CHANGED, decisions.matches[1].note)
+
+    def test_rerun_keeps_user_edit_and_flags_changed_suggestion(self) -> None:
+        def edit(saved: Any) -> None:
+            saved.matches[1].action = "새로 만듦"
+
+        decisions, stats = self.reanalyze_after_b_grows(edit)
+        self.assertEqual(decisions.matches[1].action, "새로 만듦")
+        self.assertIn(script.NOTE_B_CHANGED, decisions.matches[1].note)
+        self.assertEqual(stats.recheck, 1)
+        self.assertEqual((decisions.matches[0].action, decisions.matches[0].b_id), ("덮어씀", 102))
+
+    def test_rerun_maps_field_once_b_gains_column_but_keeps_cleared_field(self) -> None:
+        a_headers = ["ID", "Summary", "secret_s", "secret_t"]
+        a_rows = [[1, "one", "p", "q"]]
+        a, b = self.sheets(a_headers, a_rows, ["ID", "Summary", "secret_t"], [[9, "one", "q"]])
+        first, _ = script.analyze(a, b)
+        self.assertEqual([f.b_col for f in first.fields], [None, "secret_t"])
+        path = self.dir / "secret_결정표.xlsx"
+        script.write_decisions(path, first, b)
+        saved = script.read_decisions(path)
+        saved.fields[1].b_col, saved.fields[1].compare = None, False  # 사용자가 비움
+        a, b = self.sheets(a_headers, a_rows, ["ID", "Summary", "secret_s", "secret_t"], [[9, "one", "p", "q"]])
+        again, _ = script.analyze(a, b, saved)
+        self.assertEqual([f.b_col for f in again.fields], ["secret_s", None])
+
 
 class DecisionFileTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -313,16 +360,16 @@ class DecisionFileTest(unittest.TestCase):
         self.b = script.read_export(b_path, side="B", sheet=0, header_row=1, summary_col=None, with_hierarchy=False)
         self.decisions = script.Decisions(
             [
-                script.FieldDecision("secret_s", "secret_s", True, "secret_s"),
+                script.FieldDecision("secret_s", "secret_s", True, "secret_s", "secret_s", True),
                 script.FieldDecision("secret_d", None, False, None),
-                script.FieldDecision("secret_typo", "secret_nope", True, None),
+                script.FieldDecision("secret_typo", "secret_nope", True, None, None, False),
             ],
             [
                 script.ValueDecision("secret_s", "old", "Closed", 2),
                 script.ValueDecision("secret_s", "gone", None, 1),
             ],
             [
-                script.MatchDecision(2, "one", 101, "덮어씀", ""),
+                script.MatchDecision(2, "one", 101, "덮어씀", "", 101, "덮어씀"),
                 script.MatchDecision(3, None, None, "새로 만듦", "Summary 없음"),
                 script.MatchDecision(4, "dup", None, "중복", "메모"),
             ],
@@ -339,6 +386,10 @@ class DecisionFileTest(unittest.TestCase):
         self.assertEqual(wb.sheetnames, ["필드", "값", "매칭", "_목록"])
         self.assertEqual(wb["_목록"].sheet_state, "hidden")
         self.assertTrue(wb["필드"].column_dimensions["D"].hidden)
+        self.assertTrue(all(wb["필드"].column_dimensions[c].hidden for c in "EF"))
+        self.assertTrue(all(wb["매칭"].column_dimensions[c].hidden for c in "FG"))
+        self.assertEqual([c.value for c in wb["필드"][1]], script.FIELD_HEADERS)
+        self.assertEqual([c.value for c in wb["매칭"][1]], script.MATCH_HEADERS)
         self.assertGreaterEqual(len(wb["매칭"].data_validations.dataValidation), 1)
         lists = wb["_목록"]
         self.assertEqual([c.value for c in lists["A"]], ["B 후보 열", "secret_s", "secret_t"])
@@ -430,6 +481,8 @@ class DecisionFileTest(unittest.TestCase):
         self.assertEqual([v.formula1 for v in wb["매칭"].data_validations.dataValidation], ['"덮어씀,새로 만듦,중복"'])
         for ref in ("C2", "D2"):
             self.assertEqual(wb["매칭"][ref].fill.fgColor.rgb, "00FFF2CC")
+        for ref in ("E2", "F2"):  # 숨김 제안 열은 노란 칸이 아니다
+            self.assertNotEqual(wb["필드"][ref].fill.fgColor.rgb, "00FFF2CC")
         self.assertNotEqual(wb["매칭"]["A2"].fill.fgColor.rgb, "00FFF2CC")
 
 
