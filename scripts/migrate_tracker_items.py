@@ -203,6 +203,7 @@ class MatchDecision:
     note: str
     suggested_b_id: int | None = None
     suggested_action: str = ""
+    suggested_b_ids: str = ""  # 분석 때 같은 Summary였던 B id 전부. 바뀌면 이어받은 결정을 다시 보게 한다
 
 
 @dataclass
@@ -340,13 +341,21 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
             rest = f" 외 {len(found) - MAX_NOTE_IDS}" if len(found) > MAX_NOTE_IDS else ""
             notes.append(f"B에 같은 Summary 여러 건: {', '.join(map(str, found[:MAX_NOTE_IDS]))}{rest}")
         b_id, action = suggested_id, suggested_action
+        found_text = ", ".join(map(str, found))
         prev = prev_matches.get((a_row, key))
         if prev is not None and (prev.b_id, prev.action) != (prev.suggested_b_id, prev.suggested_action):
             b_id, action = prev.b_id, prev.action  # 사용자가 고친 결정
-            if (suggested_id, suggested_action) != (prev.suggested_b_id, prev.suggested_action):
+            # 중복을 정해 둔 뒤 B에 같은 Summary가 생기면 제안은 그대로 중복이므로 후보 id까지 비교한다
+            if (suggested_id, suggested_action, found_text) != (
+                prev.suggested_b_id,
+                prev.suggested_action,
+                prev.suggested_b_ids,
+            ):
                 notes.append(NOTE_B_CHANGED)
                 recheck += 1
-        matches.append(MatchDecision(a_row, key, b_id, action, " / ".join(notes), suggested_id, suggested_action))
+        matches.append(
+            MatchDecision(a_row, key, b_id, action, " / ".join(notes), suggested_id, suggested_action, found_text)
+        )
 
     row_ids = [int(value) for value in a.records["_row_id"]]
     _, moved = plan_output_order(a.records, {row_id: m.action for row_id, m in zip(row_ids, matches, strict=True)})
@@ -386,7 +395,7 @@ SHEET_MATCHES = "매칭"
 SHEET_LISTS = "_목록"
 FIELD_HEADERS = ["A 열", "B 열", "값 비교", "비교한 B 열", "제안 B 열", "제안 값 비교"]
 VALUE_HEADERS = ["A 열", "A 값", "바꿀 값", "건수"]
-MATCH_HEADERS = ["A 행", "A Summary", "B id", "처리", "비고", "제안 B id", "제안 처리"]
+MATCH_HEADERS = ["A 행", "A Summary", "B id", "처리", "비고", "제안 B id", "제안 처리", "B 후보 id"]
 EDIT_FILL = PatternFill("solid", fgColor="FFF2CC")
 BAD_FORMAT = (
     "결정표 양식이 맞지 않습니다 -> 중간에 빈 행이나 지운 칸이 있는지 확인해 주세요. "
@@ -453,7 +462,10 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
         fields_ws.column_dimensions[col].hidden = True
     if candidates:
         b_list = DataValidation(
-            type="list", formula1=f"'{SHEET_LISTS}'!$A$2:$A${len(candidates) + 1}", showErrorMessage=True
+            type="list",
+            formula1=f"'{SHEET_LISTS}'!$A$2:$A${len(candidates) + 1}",
+            showErrorMessage=True,
+            allow_blank=True,  # 빈칸은 그 열을 버린다는 뜻
         )
         b_list.add(f"B2:B{max(len(decisions.fields) + 1, 2)}")
         fields_ws.add_data_validation(b_list)
@@ -484,7 +496,8 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
         put(matches_ws, r, 5, m.note)
         put(matches_ws, r, 6, m.suggested_b_id)
         put(matches_ws, r, 7, m.suggested_action or None)
-    for col in "FG":
+        put(matches_ws, r, 8, m.suggested_b_ids or None)
+    for col in "FGH":
         matches_ws.column_dimensions[col].hidden = True
     action_list = DataValidation(
         type="list", formula1=f'"{ACTION_OVERWRITE},{ACTION_CREATE},{ACTION_DUPLICATE}"', showErrorMessage=True
@@ -566,6 +579,7 @@ def read_decisions(path: Path) -> Decisions:
                     str(r[4] or ""),
                     _id_or_none(r[5]),
                     value_key(r[6]) or "",
+                    str(r[7] or ""),
                 )
             )
     except (TypeError, ValueError) as exc:

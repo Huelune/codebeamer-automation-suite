@@ -358,6 +358,24 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(stats.recheck, 1)
         self.assertEqual((decisions.matches[0].action, decisions.matches[0].b_id), ("덮어씀", 102))
 
+    def test_rerun_flags_resolved_duplicate_when_b_candidates_change(self) -> None:
+        # 중복을 새로 만듦으로 정해 올린 뒤 B를 다시 내보내면 제안은 여전히 중복이지만 B 후보가 바뀐다
+        a_rows = [[1, "secretD"], [2, "secretD"]]
+        a, b = self.sheets(["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secret_other"]])
+        first, _ = script.analyze(a, b)
+        path = self.dir / "secret_결정표.xlsx"
+        script.write_decisions(path, first, b)
+        saved = script.read_decisions(path)
+        for match in saved.matches:
+            match.action = "새로 만듦"
+        a, b = self.sheets(
+            ["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secret_other"], [201, "secretD"], [202, "secretD"]]
+        )
+        decisions, stats = script.analyze(a, b, saved)
+        self.assertEqual([m.action for m in decisions.matches], ["새로 만듦", "새로 만듦"])
+        self.assertTrue(all(script.NOTE_B_CHANGED in m.note for m in decisions.matches))
+        self.assertEqual(stats.recheck, 2)
+
     def test_rerun_maps_field_once_b_gains_column_but_keeps_cleared_field(self) -> None:
         a_headers = ["ID", "Summary", "secret_s", "secret_t"]
         a_rows = [[1, "one", "p", "q"]]
