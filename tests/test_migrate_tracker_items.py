@@ -12,6 +12,7 @@ from typing import Any
 
 import pandas as pd
 from openpyxl import Workbook
+from openpyxl import load_workbook
 from openpyxl.styles import Alignment
 
 
@@ -290,3 +291,78 @@ class AnalyzeTest(unittest.TestCase):
         _, stats = script.analyze(*self.match_sheets())
         self.assertEqual((stats.a_records, stats.b_items), (5, 3))
         self.assertEqual((stats.overwrite, stats.create, stats.duplicate), (1, 1, 3))
+
+
+class DecisionFileTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.path = self.dir / "secret_결정표.xlsx"
+        b_path = write_export(
+            self.dir / "b.xlsx",
+            ["ID", "Summary", "secret_s", "secret_t"],
+            [[9, "x", "Open", "p"], [8, "y", "Closed", "q"], [7, "z", "Open", None]],
+        )
+        self.b = script.read_export(b_path, side="B", sheet=0, header_row=1, summary_col=None, with_hierarchy=False)
+        self.decisions = script.Decisions(
+            [
+                script.FieldDecision("secret_s", "secret_s", True, "secret_s"),
+                script.FieldDecision("secret_d", None, False, None),
+                script.FieldDecision("secret_typo", "secret_nope", True, None),
+            ],
+            [
+                script.ValueDecision("secret_s", "old", "Closed", 2),
+                script.ValueDecision("secret_s", "gone", None, 1),
+            ],
+            [
+                script.MatchDecision(2, "one", 101, "덮어씀", ""),
+                script.MatchDecision(3, None, None, "새로 만듦", "Summary 없음"),
+                script.MatchDecision(4, "dup", None, "중복", "메모"),
+            ],
+        )
+
+    def test_roundtrip(self) -> None:
+        script.write_decisions(self.path, self.decisions, self.b)
+        self.assertEqual(script.read_decisions(self.path), self.decisions)
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.suffix == ".tmp"], [])
+
+    def test_layout(self) -> None:
+        script.write_decisions(self.path, self.decisions, self.b)
+        wb = load_workbook(self.path)
+        self.assertEqual(wb.sheetnames, ["필드", "값", "매칭", "_목록"])
+        self.assertEqual(wb["_목록"].sheet_state, "hidden")
+        self.assertTrue(wb["필드"].column_dimensions["D"].hidden)
+        self.assertGreaterEqual(len(wb["매칭"].data_validations.dataValidation), 1)
+        lists = wb["_목록"]
+        self.assertEqual([c.value for c in lists["A"]], ["B 후보 열", "secret_s", "secret_t"])
+        self.assertEqual([c.value for c in lists["B"]], ["secret_s", "Open", "Closed"])
+        formulas = [v.formula1 for v in wb["값"].data_validations.dataValidation]
+        self.assertEqual(formulas, ["'_목록'!$B$2:$B$3"])
+
+    def test_formula_like_text_stays_text(self) -> None:
+        self.decisions.values[0].a_value = "=secret()"
+        script.write_decisions(self.path, self.decisions, self.b)
+        self.assertEqual(load_workbook(self.path)["값"]["B2"].data_type, "s")
+        self.assertEqual(script.read_decisions(self.path).values[0].a_value, "=secret()")
+
+    def test_float_and_text_b_id_parse(self) -> None:
+        script.write_decisions(self.path, self.decisions, self.b)
+        wb = load_workbook(self.path)
+        wb["매칭"]["C2"] = 1234.0
+        wb["매칭"]["C3"] = "1234"
+        wb["매칭"]["C4"] = "abc"
+        wb.save(self.path)
+        self.assertEqual([m.b_id for m in script.read_decisions(self.path).matches], [1234, 1234, None])
+
+    def test_missing_sheet_raises(self) -> None:
+        script.write_decisions(self.path, self.decisions, self.b)
+        wb = load_workbook(self.path)
+        del wb["매칭"]
+        wb.save(self.path)
+        with self.assertRaises(script.MigrationError):
+            script.read_decisions(self.path)
+
+    def test_paths(self) -> None:
+        self.assertEqual(script.decision_path(Path("x/secret.xlsx")), Path("x/secret_결정표.xlsx"))
+        self.assertEqual(script.upload_path(Path("x/secret.xlsx")), Path("x/secret_B업로드.xlsx"))

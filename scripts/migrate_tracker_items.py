@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -12,7 +13,12 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from openpyxl import Workbook
+from openpyxl import load_workbook
+from openpyxl.styles import PatternFill
+from openpyxl.utils import get_column_letter
 from openpyxl.utils.escape import unescape
+from openpyxl.worksheet.datavalidation import DataValidation
 
 
 # 이 파일 위치에서 저장소 루트를 찾는다. 어느 폴더에서 실행해도 같다.
@@ -310,3 +316,153 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         multi_value=len(multi_cols),
     )
     return Decisions(fields, values, matches), stats
+
+
+SHEET_FIELDS = "필드"
+SHEET_VALUES = "값"
+SHEET_MATCHES = "매칭"
+SHEET_LISTS = "_목록"
+FIELD_HEADERS = ["A 열", "B 열", "값 비교", "비교한 B 열"]
+VALUE_HEADERS = ["A 열", "A 값", "바꿀 값", "건수"]
+MATCH_HEADERS = ["A 행", "A Summary", "B id", "처리", "비고"]
+EDIT_FILL = PatternFill("solid", fgColor="FFF2CC")
+BAD_FORMAT = "결정표 양식이 맞지 않습니다 -> 결정표를 지우고 analyze를 다시 돌려 주세요"
+
+
+def decision_path(a_path: Path) -> Path:
+    return a_path.with_name(f"{a_path.stem}_결정표.xlsx")
+
+
+def upload_path(a_path: Path) -> Path:
+    return a_path.with_name(f"{a_path.stem}_B업로드.xlsx")
+
+
+def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
+    """결정표를 쓴다. 임시 파일에 쓴 뒤 바꿔 치기 때문에 쓰는 도중 실패해도 기존 파일은 남는다."""
+    workbook = Workbook()
+    fields_ws = workbook.active
+    assert fields_ws is not None
+    fields_ws.title = SHEET_FIELDS
+    values_ws = workbook.create_sheet(SHEET_VALUES)
+    matches_ws = workbook.create_sheet(SHEET_MATCHES)
+    lists_ws = workbook.create_sheet(SHEET_LISTS)
+    lists_ws.sheet_state = "hidden"
+
+    def put(ws: Any, row: int, col: int, value: Any, edit: bool = False) -> None:
+        cell = ws.cell(row=row, column=col, value=value)
+        if isinstance(value, str):
+            cell.data_type = "s"  # '='로 시작해도 수식이 되지 않게
+        if edit:
+            cell.fill = EDIT_FILL
+
+    candidates = b_candidate_headers(b)
+    for i, name in enumerate(candidates, start=2):
+        put(lists_ws, i, 1, name)
+    list_col: dict[str, str] = {}
+    for field in decisions.fields:
+        col = field.compared_b_col
+        if col is None or col in list_col:
+            continue
+        index = len(list_col) + 2
+        keys = list(dict.fromkeys(_cell_keys(b.rows, col)))
+        put(lists_ws, 1, index, col)
+        for i, key in enumerate(keys, start=2):
+            put(lists_ws, i, index, key)
+        # 값이 없는 열은 드롭다운을 만들지 않는다
+        if keys:
+            list_col[col] = f"'{SHEET_LISTS}'!${get_column_letter(index)}$2:${get_column_letter(index)}${len(keys) + 1}"
+    put(lists_ws, 1, 1, "B 후보 열")
+
+    for ws, headers in ((fields_ws, FIELD_HEADERS), (values_ws, VALUE_HEADERS), (matches_ws, MATCH_HEADERS)):
+        for i, name in enumerate(headers, start=1):
+            put(ws, 1, i, name)
+
+    for r, f in enumerate(decisions.fields, start=2):
+        put(fields_ws, r, 1, f.a_col)
+        put(fields_ws, r, 2, f.b_col, edit=True)
+        put(fields_ws, r, 3, "예" if f.compare else "아니오", edit=True)
+        put(fields_ws, r, 4, f.compared_b_col)
+    fields_ws.column_dimensions["D"].hidden = True
+    if candidates:
+        b_list = DataValidation(type="list", formula1=f"'{SHEET_LISTS}'!$A$2:$A${len(candidates) + 1}")
+        b_list.add(f"B2:B{max(len(decisions.fields) + 1, 2)}")
+        fields_ws.add_data_validation(b_list)
+    compare_list = DataValidation(type="list", formula1='"예,아니오"')
+    compare_list.add(f"C2:C{max(len(decisions.fields) + 1, 2)}")
+    fields_ws.add_data_validation(compare_list)
+
+    compared_of = {f.a_col: f.compared_b_col for f in decisions.fields}
+    by_list: dict[str, DataValidation] = {}
+    for r, v in enumerate(decisions.values, start=2):
+        put(values_ws, r, 1, v.a_col)
+        put(values_ws, r, 2, v.a_value)
+        put(values_ws, r, 3, v.new_value, edit=True)
+        put(values_ws, r, 4, v.count)
+        b_col = compared_of.get(v.a_col)
+        if b_col in list_col:
+            if b_col not in by_list:
+                # 목록 밖 값도 적을 수 있게 오류 메시지를 끈다
+                by_list[b_col] = DataValidation(type="list", formula1=list_col[b_col], showErrorMessage=False)
+                values_ws.add_data_validation(by_list[b_col])
+            by_list[b_col].add(f"C{r}")
+
+    for r, m in enumerate(decisions.matches, start=2):
+        put(matches_ws, r, 1, m.a_row)
+        put(matches_ws, r, 2, m.summary)
+        put(matches_ws, r, 3, m.b_id, edit=True)
+        put(matches_ws, r, 4, m.action, edit=True)
+        put(matches_ws, r, 5, m.note)
+    action_list = DataValidation(type="list", formula1=f'"{ACTION_OVERWRITE},{ACTION_CREATE},{ACTION_DUPLICATE}"')
+    action_list.add(f"D2:D{max(len(decisions.matches) + 1, 2)}")
+    matches_ws.add_data_validation(action_list)
+
+    temp = path.with_name(f"{path.name}.tmp")
+    try:
+        workbook.save(temp)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def read_decisions(path: Path) -> Decisions:
+    """결정표를 읽는다. 목록 i번째가 시트 i+2행이다."""
+    try:
+        workbook = load_workbook(path, data_only=True)
+    except (KeyError, ValueError) as exc:  # PermissionError 등은 그대로 올린다
+        raise MigrationError(BAD_FORMAT) from exc
+
+    def rows(name: str, headers: list[str]) -> list[tuple[Any, ...]]:
+        if name not in workbook.sheetnames:
+            raise MigrationError(BAD_FORMAT)
+        sheet = workbook[name]
+        width = len(headers)
+        first = [cell.value for cell in sheet[1][:width]]
+        if first != headers:
+            raise MigrationError(BAD_FORMAT)
+        return list(sheet.iter_rows(min_row=2, max_col=width, values_only=True))
+
+    try:
+        fields = [
+            FieldDecision(str(r[0]), value_key(r[1]), value_key(r[2]) == "예", value_key(r[3]))
+            for r in rows(SHEET_FIELDS, FIELD_HEADERS)
+        ]
+        values = [
+            ValueDecision(str(r[0]), value_key(r[1]) or "", value_key(r[2]), int(r[3]))
+            for r in rows(SHEET_VALUES, VALUE_HEADERS)
+        ]
+        matches = []
+        for r in rows(SHEET_MATCHES, MATCH_HEADERS):
+            text = HierarchyProcessor._item_id_text(r[2])
+            matches.append(
+                MatchDecision(
+                    int(r[0]),
+                    value_key(r[1]),
+                    int(text) if text is not None and text.isdigit() else None,
+                    (value_key(r[3]) or ""),
+                    str(r[4] or ""),
+                )
+            )
+    except (TypeError, ValueError) as exc:
+        raise MigrationError(BAD_FORMAT) from exc
+    return Decisions(fields, values, matches)
