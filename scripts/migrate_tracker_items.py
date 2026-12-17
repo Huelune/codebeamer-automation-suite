@@ -691,17 +691,16 @@ def clear_screen() -> None:
     os.system("cls" if os.name == "nt" else "clear")
 
 
-def load_export(path: Path, side: str, args: argparse.Namespace) -> ExportSheet:
-    if not path.exists():
+def load_export(path: Path, side: str, sheet: str | int, header_row: int, summary_col: str | None) -> ExportSheet:
+    if not path.is_file():
         raise MigrationError(f"{side} 파일을 찾지 못했습니다 -> 경로를 확인해 주세요")
-    sheet: str | int = int(args.sheet) if args.sheet.isdigit() else args.sheet
     try:
         export = read_export(
             path,
             side=side,
             sheet=sheet,
-            header_row=args.header_row,
-            summary_col=args.summary_column,
+            header_row=header_row,
+            summary_col=summary_col,
             with_hierarchy=side == "A",
         )
     except zipfile.BadZipFile as exc:
@@ -734,7 +733,9 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
     print("다음: 결정표의 노란 칸을 확인하고 convert를 돌려 주세요.")
 
 
-def run_convert(a_path: Path, a: ExportSheet, b: ExportSheet, decisions: Decisions, args: argparse.Namespace) -> int:
+def run_convert(
+    a_path: Path, a: ExportSheet, b: ExportSheet, decisions: Decisions, sheet: str | int, header_row: int
+) -> int:
     problems = check_decisions(decisions, a, b)
     if problems:
         print(f"[변환 멈춤] 결정표에서 고칠 곳 {len(problems)}건")
@@ -742,16 +743,15 @@ def run_convert(a_path: Path, a: ExportSheet, b: ExportSheet, decisions: Decisio
         for kind in kinds:
             same = [p for p in problems if p.kind == kind]
             if same[0].row == 1:
-                where = f"{same[0].sheet} 시트 전체"
+                where = "시트 전체"
             else:
                 rows = ", ".join(str(p.row) for p in same[:MAX_STOP_ROWS])
                 rest = f" 외 {len(same) - MAX_STOP_ROWS}" if len(same) > MAX_STOP_ROWS else ""
-                where = f"{same[0].sheet} 시트 {rows}{rest}"
+                where = f"행 {rows}{rest}"
             print(f"  {kind}: {len(same)}건 ({where})")
         print("결정표를 고친 뒤 convert를 다시 돌려 주세요.")
         return 1
-    sheet: str | int = int(args.sheet) if args.sheet.isdigit() else args.sheet
-    s = write_upload_file(a_path, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=args.header_row)
+    s = write_upload_file(a_path, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=header_row)
     print(f"[변환] 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}")
     print(
         f"  열: 옮김 {s.columns_kept}, 버림 {s.columns_dropped} / "
@@ -764,14 +764,17 @@ def run_convert(a_path: Path, a: ExportSheet, b: ExportSheet, decisions: Decisio
 
 def run(args: argparse.Namespace) -> int:
     a_path, b_path = Path(args.a_file), Path(args.b_file)
+    if args.header_row < 1:
+        raise MigrationError("--header-row는 1 이상이어야 합니다 -> 헤더가 있는 행 번호를 적어 주세요")
+    sheet: str | int = int(args.sheet) if args.sheet.isdigit() else args.sheet
     if args.command == "convert" and not decision_path(a_path).exists():
         raise MigrationError(NO_DECISIONS)
-    a = load_export(a_path, "A", args)
-    b = load_export(b_path, "B", args)
+    a = load_export(a_path, "A", sheet, args.header_row, args.summary_column)
+    b = load_export(b_path, "B", sheet, args.header_row, args.summary_column)
     if args.command == "analyze":
         run_analyze(a_path, a, b)
         return 0
-    return run_convert(a_path, a, b, read_decisions(decision_path(a_path)), args)
+    return run_convert(a_path, a, b, read_decisions(decision_path(a_path)), sheet, args.header_row)
 
 
 def main(argv: list[str] | None = None) -> int:

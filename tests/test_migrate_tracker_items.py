@@ -9,6 +9,7 @@ import importlib.util
 import io
 import sys
 import tempfile
+import unicodedata
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -684,6 +685,10 @@ class WriteUploadFileTest(unittest.TestCase):
         self.assertEqual((stats.replaced_cells, stats.blanked_cells), (0, 0))
 
 
+def display_width(line: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in line)
+
+
 class MainTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(prefix="secret_")
@@ -696,7 +701,7 @@ class MainTest(unittest.TestCase):
     def assert_safe_screen(self, text: str) -> None:
         self.assertNotIn("secret", text)
         self.assertLessEqual(len(text.splitlines()), 40)
-        self.assertLessEqual(max(map(len, text.splitlines())), 120)
+        self.assertLessEqual(max(map(display_width, text.splitlines())), 120)
 
     def run_main(self, *args: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -736,8 +741,9 @@ class MainTest(unittest.TestCase):
         workbook = load_workbook(path)
         workbook[script.SHEET_FIELDS]["B2"].value = None
         workbook.save(path)
-        code, _ = self.run_main("analyze", str(a), str(b))
+        code, text = self.run_main("analyze", str(a), str(b))
         self.assertEqual(code, 0)
+        self.assert_safe_screen(text)
         self.assertIsNone(script.read_decisions(path).fields[0].b_col)
 
     def test_convert_stops_on_duplicates(self) -> None:
@@ -746,7 +752,7 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main("convert", str(a), str(b))
         self.assertEqual(code, 1)
         self.assertIn("중복이 남아 있음", text)
-        self.assertIn("매칭 시트", text)
+        self.assertIn("매칭: 중복이 남아 있음", text)
         self.assert_safe_screen(text)
         self.assertFalse(script.upload_path(a).exists())
 
@@ -758,9 +764,9 @@ class MainTest(unittest.TestCase):
         with mock.patch.object(script, "check_decisions", return_value=problems):
             code, text = self.run_main("convert", str(a), str(b))
         self.assertEqual(code, 1)
-        self.assertIn("2, 3, 4, 5, 6 외 3", text)
-        self.assertIn(f"({script.SHEET_FIELDS} 시트 전체)", text)
-        self.assertIn("9건", text)
+        self.assertIn("[변환 멈춤] 결정표에서 고칠 곳 9건", text.splitlines())
+        self.assertIn(f"  {script.MATCH_DUP}: 8건 (행 2, 3, 4, 5, 6 외 3)", text.splitlines())
+        self.assertIn(f"  {script.FIELD_A_CHANGED}: 1건 (시트 전체)", text.splitlines())
         self.assert_safe_screen(text)
 
     def test_convert_without_decisions(self) -> None:
@@ -768,6 +774,7 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main("convert", str(a), str(b))
         self.assertEqual(code, 1)
         self.assertIn("analyze를 먼저", text)
+        self.assert_safe_screen(text)
 
     def test_missing_input_file(self) -> None:
         _, b = self.make()
@@ -781,6 +788,7 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main("analyze", str(a), str(b))
         self.assertEqual(code, 1)
         self.assertIn("id 열이 없습니다", text)
+        self.assert_safe_screen(text)
 
     def test_permission_error_message(self) -> None:
         a, b = self.make()
@@ -802,3 +810,21 @@ class MainTest(unittest.TestCase):
         self.assertIn("%TEMP%\\migrate_tracker_items.log", text)
         self.assert_safe_screen(text)
         self.assertIn("secret detail", (self.dir / "migrate_tracker_items.log").read_text(encoding="utf-8"))
+
+    def test_stop_screen_longest_kind_fits_display_width(self) -> None:
+        a, b = self.make()
+        self.run_main("analyze", str(a), str(b))
+        problems = [script.Problem(script.MATCH_DUP, script.SHEET_MATCHES, 100 + row) for row in range(1004)]
+        with mock.patch.object(script, "check_decisions", return_value=problems):
+            _, text = self.run_main("convert", str(a), str(b))
+        self.assertIn("(행 100, 101, 102, 103, 104 외 999)", text)
+        # 가장 긴 문구는 표시 폭이 120을 넘는다(보고 사항). 지금 폭을 고정해 문구가 바뀌면 알아챈다.
+        self.assertEqual(max(map(display_width, text.splitlines())), 129)
+
+    def test_folder_as_input_and_bad_header_row(self) -> None:
+        a, b = self.make()
+        code, text = self.run_main("analyze", str(self.dir), str(b))
+        self.assertEqual((code, "A 파일을 찾지 못했습니다" in text), (1, True))
+        code, text = self.run_main("analyze", str(a), str(b), "--header-row", "0")
+        self.assertEqual((code, "1 이상" in text), (1, True))
+        self.assert_safe_screen(text)
