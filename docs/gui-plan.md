@@ -180,12 +180,13 @@ GUI는 최상위 앱 셸에서 작업 영역을 전환하고, `배치 작업`에
 
 주요 항목:
 
-- `연결`: profile 이름, Base URL, Username, Password, 비밀번호 저장 방식, 활성 profile
+- `연결`: profile 이름, Base URL, Username, Password, 비밀번호 저장 방식, 활성 profile,
+  credential 없는 연결 설정 파일 가져오기 / 내보내기
 - `화면`: `케피코` / `이글루` 테마
 - `네트워크·저장소`: Retry Delay, Max Retries, Output Directory
 - `테스트 모드`: 전역 토글, Schema Snapshot, 조회 데이터 Snapshot
 - `개발자`: 개발자 도구 열기, API 모니터 사용 여부와 느린 요청 기준
-- `데이터 관리`: credential 제외 설정 가져오기 / 내보내기
+- `데이터 관리`: credential 제외 전체 설정 가져오기 / 내보내기
 
 동작 원칙:
 
