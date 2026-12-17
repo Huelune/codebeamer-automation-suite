@@ -13,6 +13,7 @@ import unicodedata
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -1035,3 +1036,107 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main("analyze", str(a), str(b), "--header-row", "0")
         self.assertEqual((code, "1 이상" in text), (1, True))
         self.assert_safe_screen(text)
+
+    def lock(self, path: Path) -> Path:
+        """path를 DRM 문서처럼 zip이 아닌 파일로 바꾸고, Excel이 보여 줄 평문은 따로 남겨 그 경로를 돌려준다."""
+        view = path.with_name(f"view_{path.name}")
+        path.replace(view)
+        path.write_bytes(b"secret DRM header " + view.read_bytes()[:64])
+        return view
+
+    def fake_excel(self, views: dict[Path, Path], opened: list[str]) -> Any:
+        """DRM 파일을 열면 views의 평문을 보여 주는 Excel 흉내. 정수는 실제 Excel처럼 실수로 준다."""
+
+        def excel_value(value: Any) -> Any:
+            return float(value) if isinstance(value, int) and not isinstance(value, bool) else value
+
+        class Sheet:
+            def __init__(self, ws: Any) -> None:
+                self.ws = ws
+                self.name = ws.title
+                self.used_range = SimpleNamespace(
+                    row=ws.min_row,
+                    column=ws.min_column,
+                    rows=SimpleNamespace(count=ws.max_row - ws.min_row + 1),
+                    columns=SimpleNamespace(count=ws.max_column - ws.min_column + 1),
+                    value=[[excel_value(cell.value) for cell in row] for row in ws.iter_rows()],
+                )
+
+            def range(self, cell: tuple[int, int]) -> Any:
+                return SimpleNamespace(api=SimpleNamespace(IndentLevel=int(self.ws.cell(*cell).alignment.indent)))
+
+        def open_book(path: str, **_kwargs: Any) -> Any:
+            opened.append(path)
+            view = load_workbook(views[Path(path)])
+            return SimpleNamespace(sheets=[Sheet(ws) for ws in view.worksheets], close=lambda: None)
+
+        return SimpleNamespace(books=SimpleNamespace(open=open_book), quit=lambda: None)
+
+    def test_drm_exports_are_read_through_excel(self) -> None:
+        headers = ["ID", "Summary", "secret_col"]
+        a = write_export(
+            self.dir / "a_secret.xlsx",
+            headers,
+            [[1, "secret parent", "=secret formula"], [2, "secret child", "secret_x"]],
+            indents=[0, 1],
+        )
+        b = write_export(
+            self.dir / "b_secret.xlsx",
+            ["id", "Summary", "secret_col"],
+            [[101, "secret parent", "=secret formula"], [102, "secret other", "secret_x"]],
+        )
+        views = {a: self.lock(a), b: self.lock(b)}
+        opened: list[str] = []
+        scratch = self.dir / "tmp"
+        scratch.mkdir()
+        with (
+            mock.patch.object(
+                script.ExcelReader, "_create_xlwings_app", side_effect=lambda **_: self.fake_excel(views, opened)
+            ),
+            mock.patch.object(script.tempfile, "gettempdir", return_value=str(scratch)),
+        ):
+            code, text = self.run_main("analyze", str(a), str(b))
+            self.assertEqual(code, 0, text)
+            self.assert_safe_screen(text)
+            self.assertIn("하위 레코드 1건", text)
+            code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        self.assertEqual(set(opened), {str(a), str(b)})
+        self.assertEqual(list(scratch.iterdir()), [])  # 암호를 푼 임시 사본은 남지 않는다
+        sheet = load_workbook(script.upload_path(a)).active
+        assert sheet is not None
+        out_headers = [cell.value for cell in sheet[1]]
+        rows = {row[1].value: row for row in sheet.iter_rows(min_row=2)}
+        self.assertEqual(out_headers, ["id", "Summary", "secret_col"])
+        self.assertEqual(rows["secret child"][1].alignment.indent, 1)
+        self.assertEqual(rows["secret parent"][0].value, 101)
+        formula_like = rows["secret parent"][2]
+        self.assertEqual((formula_like.value, formula_like.data_type), ("=secret formula", "s"))
+
+    def test_drm_decision_file_is_read_through_excel(self) -> None:
+        a, b = self.make()
+        self.run_main("analyze", str(a), str(b))
+        path = script.decision_path(a)
+        views = {path: self.lock(path)}
+        opened: list[str] = []
+        with mock.patch.object(
+            script.ExcelReader, "_create_xlwings_app", side_effect=lambda **_: self.fake_excel(views, opened)
+        ):
+            code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        self.assertEqual(opened, [str(path)])
+
+    def test_drm_file_excel_failure_shows_guidance(self) -> None:
+        a, b = self.make()
+        self.lock(a)
+        with (
+            mock.patch.object(script.ExcelReader, "_create_xlwings_app", side_effect=RuntimeError("secret detail")),
+            mock.patch.object(script.tempfile, "gettempdir", return_value=str(self.dir)),
+        ):
+            code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("A 파일을 Excel로 열지 못했습니다(RuntimeError)", text)
+        self.assert_safe_screen(text)
+        self.assertIn("secret detail", (self.dir / script.LOG_NAME).read_text(encoding="utf-8"))
