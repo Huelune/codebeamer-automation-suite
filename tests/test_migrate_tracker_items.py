@@ -461,21 +461,61 @@ class CheckDecisionsTest(unittest.TestCase):
     def test_each_problem_kind(self) -> None:
         f, m = self.decisions.fields, self.decisions.matches
         replace = dataclasses.replace
-        cases = [
-            (script.FIELD_UNKNOWN_B, "필드", 2, {"fields": [replace(f[0], b_col="nope", compare=False), f[1]]}),
-            (script.FIELD_DUP_B, "필드", 3, {"fields": [f[0], replace(f[1], b_col="ST")]}),
-            (script.FIELD_STALE, "필드", 2, {"fields": [replace(f[0], compared_b_col="old"), f[1]]}),
-            (script.FIELD_A_CHANGED, "필드", 1, {"fields": f[:1]}),
-            (script.MATCH_STALE, "매칭", 1, {"matches": m[:2]}),
-            (script.MATCH_DUP, "매칭", 4, {"matches": [m[0], m[1], replace(m[2], action="중복")]}),
-            (script.MATCH_NO_ID, "매칭", 2, {"matches": [replace(m[0], b_id=999), m[1], m[2]]}),
-            (script.MATCH_SAME_ID, "매칭", 3, {"matches": [m[0], replace(m[1], b_id=101), m[2]]}),
-            (script.MATCH_BAD_ACTION, "매칭", 4, {"matches": [m[0], m[1], replace(m[2], action="foo")]}),
-            (script.MATCH_NO_SUMMARY, "매칭", 4, {"matches": [m[0], m[1], replace(m[2], summary=None)]}),
+        P = script.Problem
+        cases: list[tuple[str, dict[str, Any], list[Any]]] = [
+            (
+                "unknown b",
+                {"fields": [replace(f[0], b_col="nope", compare=False), f[1]]},
+                [P(script.FIELD_UNKNOWN_B, "필드", 2)],
+            ),
+            (
+                "dup b",
+                {"fields": [f[0], replace(f[1], b_col="st", compare=False)]},
+                [P(script.FIELD_DUP_B, "필드", 2), P(script.FIELD_DUP_B, "필드", 3)],
+            ),
+            (
+                "stale field",
+                {"fields": [replace(f[0], compared_b_col="old"), f[1]]},
+                [P(script.FIELD_STALE, "필드", 2)],
+            ),
+            ("a changed", {"fields": f[:1]}, [P(script.FIELD_A_CHANGED, "필드", 1)]),
+            ("dropped field", {"fields": [replace(f[0], b_col=None, compare=False), f[1]]}, []),
+            ("stale match", {"matches": m[:2]}, [P(script.MATCH_STALE, "매칭", 1)]),
+            (
+                "dup",
+                {"matches": [m[0], m[1], replace(m[2], action="중복")]},
+                [P(script.MATCH_DUP, "매칭", 4)],
+            ),
+            (
+                "no id",
+                {"matches": [replace(m[0], b_id=999), m[1], m[2]]},
+                [P(script.MATCH_NO_ID, "매칭", 2)],
+            ),
+            (
+                "overwrite without id",
+                {"matches": [replace(m[0], b_id=None), m[1], m[2]]},
+                [P(script.MATCH_NO_ID, "매칭", 2)],
+            ),
+            (
+                "same id",
+                {"matches": [m[0], replace(m[1], b_id=101), m[2]]},
+                [P(script.MATCH_SAME_ID, "매칭", 2), P(script.MATCH_SAME_ID, "매칭", 3)],
+            ),
+            (
+                "bad action only",
+                {"matches": [m[0], m[1], replace(m[2], action="foo", b_id=101)]},
+                [P(script.MATCH_BAD_ACTION, "매칭", 4)],
+            ),
+            ("create ignores id", {"matches": [m[0], m[1], replace(m[2], b_id=999)]}, []),
+            (
+                "no summary after whole-sheet problem",
+                {"matches": [m[0], m[1], replace(m[2], summary=None)]},
+                [P(script.MATCH_STALE, "매칭", 1), P(script.MATCH_NO_SUMMARY, "매칭", 4)],
+            ),
         ]
-        for kind, sheet, row, changes in cases:
-            with self.subTest(kind=kind):
-                self.assertIn(script.Problem(kind, sheet, row), self.broken(**changes))
+        for name, changes, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.broken(**changes), expected)
 
     def test_problems_are_ordered_and_not_repeated(self) -> None:
         f, m = self.decisions.fields, self.decisions.matches
