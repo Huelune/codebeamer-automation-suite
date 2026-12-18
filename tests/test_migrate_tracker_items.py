@@ -494,8 +494,9 @@ class DecisionFileTest(unittest.TestCase):
         self.assertTrue(wb["필드"].column_dimensions["D"].hidden)
         self.assertTrue(all(wb["필드"].column_dimensions[c].hidden for c in "EF"))
         self.assertTrue(all(wb["매칭"].column_dimensions[c].hidden for c in "FG"))
+        self.assertFalse(wb["매칭"].column_dimensions["H"].hidden)  # 중복을 정할 때 B 후보 id를 본다
         self.assertEqual([c.value for c in wb["필드"][1]], script.FIELD_HEADERS)
-        self.assertEqual([c.value for c in wb["매칭"][1]], script.MATCH_HEADERS)
+        self.assertEqual([c.value for c in wb["매칭"][1]], [*script.MATCH_HEADERS, "A id"])
         self.assertGreaterEqual(len(wb["매칭"].data_validations.dataValidation), 1)
         lists = wb["_목록"]
         self.assertEqual([c.value for c in lists["A"]], ["B 후보 열", "secret_s", "secret_t"])
@@ -928,6 +929,23 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assert_safe_screen(text)
         self.assertIsNone(script.read_decisions(path).fields[0].b_col)
+
+    def test_match_sheet_shows_a_id_and_reads_older_file_without_it(self) -> None:
+        a, b = self.make()
+        self.run_main("analyze", str(a), str(b))
+        path = script.decision_path(a)
+        workbook = load_workbook(path)
+        sheet = workbook[script.SHEET_MATCHES]
+        self.assertEqual([c.value for c in sheet["I"]], ["A id", 1, 2])
+        sheet.delete_cols(9)  # A id 열이 없던 예전 결정표
+        sheet["C2"].value = None
+        sheet["D2"].value = "새로 만듦"
+        workbook.save(path)
+        code, _ = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0)
+        sheet = load_workbook(path)[script.SHEET_MATCHES]
+        self.assertEqual([c.value for c in sheet["I"]], ["A id", 1, 2])
+        self.assertEqual(sheet["D2"].value, "새로 만듦")
 
     def test_analyze_screen_shows_b_hierarchy_and_parent_pairs(self) -> None:
         a = write_export(
