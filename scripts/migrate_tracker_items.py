@@ -25,6 +25,7 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment
+from openpyxl.styles import Font
 from openpyxl.styles import PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.escape import unescape
@@ -389,6 +390,21 @@ def common_parents(a_chain: list[str | None], b_chain: list[str | None]) -> int:
     return count
 
 
+def multi_value_columns(a: ExportSheet, b: ExportSheet, fields: list[FieldDecision]) -> dict[int, list[str]]:
+    """A 레코드(row_id)마다 값이 둘 이상인데 B 내보내기에서는 값이 늘 하나뿐인 A 열."""
+    candidates = set(b_candidate_headers(b))
+    found: dict[int, list[str]] = {}
+    for f in fields:
+        if f.b_col is None or f.b_col not in candidates or "." in f.a_col:
+            continue
+        if max((_list_len(value) for value in b.records[f.b_col]), default=0) != 1:
+            continue
+        for row_id, value in zip(a.records["_row_id"], a.records[f.a_col], strict=True):
+            if _list_len(value) >= 2:
+                found.setdefault(int(row_id), []).append(f.a_col)
+    return found
+
+
 def suggest_matches(a: ExportSheet, b: ExportSheet) -> list[tuple[str, int | None, bool]]:
     """A 레코드마다 (제안 처리, 제안 B id, 부모로 짝지었는지).
 
@@ -446,7 +462,6 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
     candidates = b_candidate_headers(b)
     fields: list[FieldDecision] = []
     values: list[ValueDecision] = []
-    multi_cols: dict[int, list[str]] = {}
     for a_col in (name for name in a.headers if name != a.id_col and name != a.summary_col):
         old = prev_fields.get(a_col)
         a_keys = Counter(_cell_keys(a.rows, a_col))
@@ -477,13 +492,8 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
                 if before is not None and old is not None and old.compared_b_col == b_col:
                     new_value = before.new_value
                 values.append(ValueDecision(a_col, a_value, new_value, count))
-        if known and b_col is not None and "." not in a_col:
-            b_lens = [_list_len(v) for v in b.records[b_col]]
-            if max(b_lens, default=0) == 1:
-                for row_id, value in zip(a.records["_row_id"], a.records[a_col], strict=True):
-                    if _list_len(value) >= 2:
-                        multi_cols.setdefault(int(row_id), []).append(a_col)
 
+    multi_cols = multi_value_columns(a, b, fields)
     b_ids = _b_ids_by_summary(b)
     a_keys_per_record = [value_key(value) for value in a.records[a.summary_col]]
     a_key_counts = Counter(key for key in a_keys_per_record if key is not None)
@@ -568,6 +578,199 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
     return Decisions(fields, values, matches), stats
 
 
+# 검토 목록: Codebeamer만 아는 사람이 읽도록 이 도구의 용어(결정표, 처리 칸 등)를 쓰지 않는다
+LEVEL_REQUIRED = "필수"
+LEVEL_CHECK = "확인 권장"
+LEVEL_INFO = "참고"
+LEVELS = [LEVEL_REQUIRED, LEVEL_CHECK, LEVEL_INFO]
+ITEM_UNDECIDED = "대응 아이템 미확정"
+ITEM_NO_SUMMARY = "Summary 없음"
+ITEM_B_CHANGED = "B 트래커 변경"
+ITEM_MULTI = "단일 값 필드에 여러 값"
+ITEM_MOVED = "계층 위치 차이"
+ITEM_BY_PARENT = "상위 아이템 기준 대응"
+VALUE_UNKNOWN = "B에서 쓰지 않는 값"
+VALUE_BLANK = "값 비움"
+VALUE_REPLACED = "값 바꿈"
+VALUE_DROPPED = "이관하지 않는 필드"
+VALUE_UNCHECKED = "값 비교 안 함"
+# 구분마다 (조치 필요도, 권장 조치)
+REVIEW_KINDS = {
+    ITEM_UNDECIDED: (
+        LEVEL_REQUIRED,
+        "관련 B 아이템의 내용과 위치를 비교해 대응하는 B 아이템 ID를 정해 업데이트하거나, 대응하는 아이템이 없으면 "
+        "새로 생성하도록 정합니다. 정하기 전에는 업로드 파일을 만들 수 없습니다.",
+    ),
+    ITEM_NO_SUMMARY: (
+        LEVEL_REQUIRED,
+        "A 트래커에서 Summary를 입력하고 다시 내보냅니다. Summary가 없으면 업로드 파일을 만들 수 없습니다.",
+    ),
+    ITEM_B_CHANGED: (
+        LEVEL_REQUIRED,
+        "관련 B 아이템을 확인합니다. 이 아이템을 앞서 이관해 생성된 B 아이템이 있으면 새로 생성하지 말고 그 B 아이템 "
+        "ID로 업데이트해야 같은 아이템이 두 번 생성되지 않습니다.",
+    ),
+    ITEM_MULTI: (
+        LEVEL_CHECK,
+        "B 트래커의 필드 설정에서 여러 값 허용(Multiple) 여부를 확인합니다. 값 하나만 받는 필드라면 A 아이템의 값을 "
+        "하나로 줄이거나 B 필드가 여러 값을 받도록 바꿔야 업로드 검증을 통과합니다.",
+    ),
+    ITEM_MOVED: (
+        LEVEL_CHECK,
+        "A 트래커와 같은 계층이 필요하면 업로드 후 Codebeamer에서 이 아이템을 새로 생성된 상위 아이템 아래로 옮깁니다.",
+    ),
+    ITEM_BY_PARENT: (LEVEL_INFO, "일부를 골라 대응이 맞는지 확인합니다."),
+    VALUE_UNKNOWN: (
+        LEVEL_CHECK,
+        "B 필드의 옵션 목록을 확인합니다. 같은 이름의 옵션이 있으면 그대로 두고, 이름이 다르면 B 옵션 이름으로 "
+        "바꾸고, 없으면 B 필드에 옵션을 추가하거나 다른 옵션으로 바꿉니다.",
+    ),
+    VALUE_BLANK: (LEVEL_CHECK, "비워도 되는 값인지 확인합니다."),
+    VALUE_REPLACED: (LEVEL_INFO, "바꾼 값이 맞는지 확인합니다."),
+    VALUE_DROPPED: (
+        LEVEL_CHECK,
+        "필요한 필드라면 B 트래커에 필드를 추가하거나, 이 값을 받을 B 필드를 정합니다.",
+    ),
+    VALUE_UNCHECKED: (LEVEL_INFO, "선택 필드라면 업로드 검증 결과에서 옵션 오류가 없는지 확인합니다."),
+}
+VALUE_DETAILS = {
+    VALUE_UNKNOWN: (
+        "B 트래커 내보내기에는 이 필드에 이 값을 쓰는 아이템이 없습니다. 선택 필드(Choice)라면 B 필드의 옵션 목록에 "
+        "같은 이름의 옵션이 없을 때 업로드 검증에서 오류가 납니다. 텍스트 필드라면 그대로 이관됩니다."
+    ),
+    VALUE_BLANK: (
+        "이관할 때 이 값을 비웁니다. 새로 생성하는 아이템은 이 필드가 빈 채로 생성되고, 기존 B 아이템을 업데이트할 "
+        "때 B의 값을 지우는지는 업로드 설정에 따릅니다."
+    ),
+    VALUE_REPLACED: "이관할 때 A 값을 이관 값으로 바꿉니다.",
+    VALUE_DROPPED: "이 필드에 대응하는 B 필드를 정하지 않아 값이 이관되지 않습니다.",
+    VALUE_UNCHECKED: (
+        "값의 종류가 많거나 비교하지 않도록 정해, B 트래커 내보내기의 값과 비교하지 않았습니다. 선택 필드라면 B "
+        "옵션 목록에 없는 값이 있을 수 있습니다."
+    ),
+}
+MAX_REVIEW_IDS = 2000  # Excel 칸 하나에는 32,767자까지 들어간다
+
+
+@dataclass(frozen=True)
+class ItemReview:
+    a_id: int | None
+    a_row: int
+    summary: str | None
+    path: str
+    kind: str
+    detail: str
+    b_ids: str
+
+    @property
+    def level(self) -> str:
+        return REVIEW_KINDS[self.kind][0]
+
+    @property
+    def todo(self) -> str:
+        return REVIEW_KINDS[self.kind][1]
+
+
+@dataclass(frozen=True)
+class ValueReview:
+    kind: str
+    a_col: str
+    b_col: str | None
+    a_value: str | None  # None이면 필드 전체
+    new_value: str | None
+    count: int
+    a_ids: str
+
+    @property
+    def level(self) -> str:
+        return REVIEW_KINDS[self.kind][0]
+
+    @property
+    def detail(self) -> str:
+        return VALUE_DETAILS[self.kind]
+
+    @property
+    def todo(self) -> str:
+        return REVIEW_KINDS[self.kind][1]
+
+
+def _record_keys(value: Any) -> set[str]:
+    values = value if isinstance(value, list) else [value]
+    return {key for v in values if (key := value_key(None if pd.isna(v) else v)) is not None}
+
+
+def review(a: ExportSheet, b: ExportSheet, decisions: Decisions) -> tuple[list[ItemReview], list[ValueReview]]:
+    """A 아이템 ID별 검토 목록. analyze가 이번에 만든 결정을 받는다(부모 짝·위치·B 변경은 비고에 적힌 판단을 쓴다)."""
+    b_ids = _b_ids_by_summary(b)
+    a_counts = Counter(m.summary for m in decisions.matches)
+    field_of = {f.a_col: f for f in decisions.fields}
+    multi = multi_value_columns(a, b, decisions.fields)
+    items: list[ItemReview] = []
+    labels: list[str] = []  # 값 시트에 적을 A 아이템 ID. ID가 없으면 A 파일 행
+    for (_, record), chain, m in zip(a.records.iterrows(), ancestor_keys(a), decisions.matches, strict=True):
+        a_id = _record_id(a, record)
+        labels.append(str(a_id) if a_id is not None else f"{m.a_row}행")
+        found = b_ids.get(m.summary, []) if m.summary is not None else []
+        same = f"Summary가 같은 아이템이 A 트래커에 {a_counts[m.summary]}개, B 트래커에 {len(found)}개 있습니다. "
+        path = " > ".join(key or "(Summary 없음)" for key in reversed(chain)) or "(최상위)"
+        rows: list[tuple[str, str, str]] = []  # (구분, 상세 설명, 관련 B 아이템 ID)
+        if m.summary is None:
+            rows.append((ITEM_NO_SUMMARY, "Summary가 비어 있어 B 트래커의 아이템과 대응시킬 수 없습니다.", ""))
+        if m.action == ACTION_DUPLICATE:
+            text = "상위 아이템(Parent)의 Summary를 최상위까지 비교해도 대응하는 B 아이템을 하나로 정할 수 없습니다."
+            rows.append((ITEM_UNDECIDED, same + text, ", ".join(map(str, found))))
+        if NOTE_B_CHANGED in m.note:
+            text = "대응 방법을 정한 뒤 B 트래커에서 Summary가 같은 아이템의 구성이 바뀌었습니다."
+            rows.append((ITEM_B_CHANGED, text, ", ".join(map(str, found))))
+        for a_col in multi.get(int(record["_row_id"]), []):
+            text = (
+                f"'{field_of[a_col].b_col}' 필드에 값이 {_list_len(record[a_col])}개 지정되어 있습니다. B 트래커 "
+                "내보내기에는 이 필드에 값이 두 개 이상인 아이템이 없어, 값을 하나만 받는 필드로 추정됩니다."
+            )
+            rows.append((ITEM_MULTI, text, ""))
+        if NOTE_MOVED in m.note:
+            text = (
+                f"A 트래커에서 이 아이템의 상위 아이템은 B 트래커에 새로 생성되지만, 이 아이템은 기존 B 아이템(ID "
+                f"{m.b_id})을 업데이트하므로 B 트래커의 현재 위치에 남습니다. 이 아이템 아래에 새로 생성하는 하위 "
+                "아이템도 이 아이템 아래에 생성됩니다."
+            )
+            rows.append((ITEM_MOVED, text, str(m.b_id)))
+        if NOTE_BY_PARENT in m.note and (m.b_id, m.action) == (m.suggested_b_id, m.suggested_action):
+            text = f"상위 아이템(Parent)의 Summary가 가장 많이 일치하는 B 아이템(ID {m.b_id})에 대응시켰습니다."
+            rows.append((ITEM_BY_PARENT, same + text, str(m.b_id)))
+        items += [ItemReview(a_id, m.a_row, m.summary, path, *row) for row in rows]
+
+    def a_ids(a_col: str, key: str | None) -> list[str]:
+        """a_col에 key(None이면 아무 값)가 있는 A 아이템."""
+        return [
+            label
+            for label, value in zip(labels, a.records[a_col], strict=True)
+            if (keys := _record_keys(value)) and (key is None or key in keys)
+        ]
+
+    def value_row(kind: str, a_col: str, a_value: str | None, new_value: str | None) -> ValueReview:
+        found = a_ids(a_col, a_value)
+        rest = f" 외 {len(found) - MAX_REVIEW_IDS}건" if len(found) > MAX_REVIEW_IDS else ""
+        text = ", ".join(found[:MAX_REVIEW_IDS]) + rest
+        return ValueReview(kind, a_col, field_of[a_col].b_col, a_value, new_value, len(found), text)
+
+    values: list[ValueReview] = []
+    for v in decisions.values:
+        kind = VALUE_BLANK if v.new_value is None else VALUE_UNKNOWN if v.new_value == v.a_value else VALUE_REPLACED
+        values.append(value_row(kind, v.a_col, v.a_value, v.new_value))
+    for f in decisions.fields:
+        if f.a_col.casefold() == "parent":  # 계층은 Summary 들여쓰기로 옮긴다
+            continue
+        if f.b_col is None or not f.compare:
+            row = value_row(VALUE_DROPPED if f.b_col is None else VALUE_UNCHECKED, f.a_col, None, None)
+            if row.count:
+                values.append(row)
+    # 조치 필요도 순으로. 같은 필요도 안에서는 A 파일 순서를 지킨다(sort는 안정 정렬)
+    items.sort(key=lambda item: LEVELS.index(item.level))
+    values.sort(key=lambda value: LEVELS.index(value.level))
+    return items, values
+
+
 SHEET_FIELDS = "필드"
 SHEET_VALUES = "값"
 SHEET_MATCHES = "매칭"
@@ -590,6 +793,10 @@ def decision_path(a_path: Path) -> Path:
 
 def upload_path(a_path: Path) -> Path:
     return a_path.with_name(f"{a_path.stem}_B업로드.xlsx")
+
+
+def review_path(a_path: Path) -> Path:
+    return a_path.with_name(f"{a_path.stem}_검토.xlsx")
 
 
 def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
@@ -700,6 +907,97 @@ def _save_workbook(workbook: Workbook, path: Path) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+REVIEW_ITEM_HEADERS = [
+    "A 아이템 ID",
+    "Summary",
+    "상위 경로",
+    "구분",
+    "조치 필요도",
+    "상세 설명",
+    "관련 B 아이템 ID",
+    "권장 조치",
+    "A 파일 행",
+]
+REVIEW_VALUE_HEADERS = [
+    "구분",
+    "조치 필요도",
+    "A 필드",
+    "B 필드",
+    "A 값",
+    "이관 값",
+    "아이템 수",
+    "상세 설명",
+    "권장 조치",
+    "A 아이템 ID",
+]
+REVIEW_OVERVIEW = [
+    "A 트래커의 아이템을 B 트래커로 옮기기 전에 확인할 내용",
+    "",
+    "이관 방식",
+    "- A 아이템과 Summary가 같은 아이템이 B 트래커에 있으면 그 B 아이템을 업데이트하고, 없으면 B 트래커에 새로 "
+    "생성합니다.",
+    "- Summary가 같은 아이템이 여럿이면 상위 아이템(Parent)의 Summary를 위로 차례로 비교해 대응 아이템을 정합니다.",
+    "- 새로 생성하는 아이템은 A 트래커의 상위·하위 계층을 따릅니다.",
+    "- 대응하는 B 필드를 정하지 않은 A 필드는 이관하지 않습니다.",
+    "",
+    "조치 필요도",
+    f"- {LEVEL_REQUIRED}: 업로드 전에 반드시 정하거나 고쳐야 합니다.",
+    f"- {LEVEL_CHECK}: 업로드 검증에서 오류가 나거나 의도와 다르게 이관될 수 있습니다.",
+    f"- {LEVEL_INFO}: 자동으로 처리한 내용입니다. 일부를 골라 맞는지 확인합니다.",
+    "",
+    "시트",
+    "- 아이템별: A 아이템 ID마다 한 줄입니다. 한 아이템에 여러 문제가 있으면 여러 줄입니다.",
+    "- 값·필드별: 필드 값과 필드 단위의 문제입니다. 해당하는 A 아이템 ID를 함께 적습니다.",
+    "",
+    "이 목록은 이관 분석을 다시 할 때마다 새로 만들어집니다.",
+    "",
+]
+SHEET_REVIEW_ITEMS = "아이템별"
+SHEET_REVIEW_VALUES = "값·필드별"
+
+
+def write_review(path: Path, items: list[ItemReview], values: list[ValueReview]) -> None:
+    """검토 목록을 쓴다. 개요 시트에 이관 방식과 구분별 건수를 적는다."""
+    workbook = Workbook()
+    overview = workbook.active
+    assert overview is not None
+    overview.title = "개요"
+    counts = Counter((SHEET_REVIEW_ITEMS, i.kind) for i in items)
+    counts.update((SHEET_REVIEW_VALUES, v.kind) for v in values)
+    summary: list[list[Any]] = [[line] for line in REVIEW_OVERVIEW] + [["시트", "구분", "조치 필요도", "건수"]]
+    summary += [[sheet, kind, REVIEW_KINDS[kind][0], count] for (sheet, kind), count in counts.items()]
+    sheets: list[tuple[Any, list[list[Any]], list[int], set[int]]] = [(overview, summary, [60, 24, 12, 8], set())]
+    item_rows = [
+        [i.a_id, i.summary, i.path, i.kind, i.level, i.detail, i.b_ids or None, i.todo, i.a_row] for i in items
+    ]
+    value_rows = [
+        [v.kind, v.level, v.a_col, v.b_col, v.a_value, v.new_value, v.count, v.detail, v.todo, v.a_ids]
+        for v in values
+    ]
+    for title, headers, rows, widths, wrap in (
+        (SHEET_REVIEW_ITEMS, REVIEW_ITEM_HEADERS, item_rows, [12, 36, 40, 20, 10, 60, 18, 60, 9], {6, 8}),
+        (SHEET_REVIEW_VALUES, REVIEW_VALUE_HEADERS, value_rows, [18, 10, 20, 20, 24, 24, 9, 60, 60, 40], {8, 9}),
+    ):
+        ws = workbook.create_sheet(title)
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(rows) + 1}"
+        sheets.append((ws, [headers, *rows], widths, wrap))
+    for ws, rows, widths, wrap in sheets:
+        for r, row in enumerate(rows, start=1):
+            for c, value in enumerate(row, start=1):
+                cell = ws.cell(row=r, column=c, value=value)
+                if isinstance(value, str):
+                    cell.data_type = "s"  # '='로 시작해도 수식이 되지 않게
+                if c in wrap and r > 1:
+                    cell.alignment = Alignment(wrap_text=True, vertical="top")
+        for c, width in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(c)].width = width
+        if ws is not overview:
+            for cell in ws[1]:
+                cell.font = Font(bold=True)
+    _save_workbook(workbook, path)
 
 
 def _id_or_none(cell: Any) -> int | None:
@@ -994,6 +1292,9 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
     previous = read_decisions(out_path) if out_path.exists() else None
     decisions, s = analyze(a, b, previous)
     write_decisions(out_path, decisions, b)
+    items, values = review(a, b, decisions)
+    write_review(review_path(a_path), items, values)
+    levels = Counter(item.level for item in items) + Counter(value.level for value in values)
     print(f"[분석] A 레코드 {s.a_records}건 / B 아이템 {s.b_items}건")
     print(
         f"  계층: A 하위 레코드 {s.child_records}건 (가장 깊은 단계 {s.max_depth}), "
@@ -1013,7 +1314,8 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
         print(f"  경고: 여러 값이 값 하나 필드로 감 {s.multi_value}건")
     if s.recheck:
         print(f"  경고: B가 바뀌어 다시 확인할 매칭 {s.recheck}건")
-    print("결정표를 A 파일과 같은 폴더에 만들었습니다.")
+    print("결정표와 검토 목록(A 아이템 ID별 설명)을 A 파일과 같은 폴더에 만들었습니다.")
+    print(f"검토 목록: 필수 {levels[LEVEL_REQUIRED]}건, 확인 권장 {levels[LEVEL_CHECK]}건, 참고 {levels[LEVEL_INFO]}건")
     if s.duplicate:
         print(f"먼저 매칭 시트의 중복 {s.duplicate}건을 정해 주세요.")
     print("다음: 결정표의 노란 칸을 확인하고 convert를 돌려 주세요.")
