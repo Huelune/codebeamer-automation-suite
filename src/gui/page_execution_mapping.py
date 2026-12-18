@@ -13,6 +13,7 @@ from src.upload_policy import default_operation_scope
 from src.upload_policy import normalize_all_or_none_operation_scope
 from src.upload_policy import normalize_operation_scope
 from src.upload_policy import normalize_upload_mode as normalize_gui_upload_mode
+from src.upload_policy import upload_mode_supports_update
 
 from .error_reporting import safe_exception_message
 from .page_common import PRIMARY_TABLE_MIN_HEIGHT
@@ -128,8 +129,17 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
     validate_button.setObjectName("primary_button")
     next_button.setObjectName("primary_button")
     next_button.setEnabled(False)
+    # 업로드 옵션은 세로 공간을 쓰지 않도록 버튼 줄에 둔다. 수정이 없는 생성 모드에서는 숨긴다.
+    clear_blank_checkbox = QCheckBox("덮어쓸 때 빈칸이면 기존 값 지우기")
+    clear_blank_checkbox.setToolTip(
+        "수정하는 행에서, 수정 체크한 열이 비어 있으면 기존 값을 지웁니다(수정 범위 기본값이 있으면 기본값).\n"
+        "필수 필드와 상태 필드는 지우지 않고 검증에서 막습니다. 새로 만드는 행은 영향이 없습니다."
+    )
+    clear_blank_checkbox.setVisible(False)
+    page.clear_blank_checkbox = clear_blank_checkbox
     buttons.addWidget(previous_button)
     buttons.addWidget(validate_button)
+    buttons.addWidget(clear_blank_checkbox)
     buttons.addStretch(1)
     buttons.addWidget(next_button)
     layout.addLayout(buttons)
@@ -351,6 +361,8 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
         selected_default_value_modes: dict[str, OperationScope],
         selected_tracker_item_settings: dict[str, dict[str, object]],
         upload_preview_df=None,
+        *,
+        clear_blank_on_update: bool = False,
     ) -> None:
         """`load_context` 데이터를 불러온다."""
         page._mapping_validated = False
@@ -358,6 +370,8 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
         page._upload_preview_df = upload_preview_df
         normalized_upload_mode = normalize_gui_upload_mode(upload_mode)
         page._mapping_upload_mode = normalized_upload_mode
+        clear_blank_checkbox.setVisible(upload_mode_supports_update(normalized_upload_mode))
+        clear_blank_checkbox.setChecked(bool(clear_blank_on_update))
         page._schema_rows_by_name = {
             str(row["field_name"]): row
             for _, row in schema_df.iterrows()
@@ -541,6 +555,12 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
             }
         return default_value_modes
 
+    def get_clear_blank_on_update() -> bool | None:
+        """'덮어쓸 때 빈칸이면 기존 값 지우기' 옵션. 매핑 화면을 아직 불러오지 않았으면 None."""
+        if not hasattr(page, "_mapping_upload_mode"):
+            return None
+        return bool(clear_blank_checkbox.isChecked())
+
     def get_selected_tracker_item_settings() -> dict[str, dict[str, object]]:
         """`get_selected_tracker_item_settings` 값을 반환한다."""
         settings: dict[str, dict[str, object]] = {}
@@ -589,6 +609,7 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
 
     previous_button.clicked.connect(lambda: page.request_previous())
     validate_button.clicked.connect(_validate)
+    clear_blank_checkbox.toggled.connect(lambda _checked: _mark_dirty())
     next_button.clicked.connect(lambda: page.request_next())
 
     page.load_context = load_context
@@ -597,6 +618,7 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
     page.get_selected_default_values = get_selected_default_values
     page.get_selected_default_value_modes = get_selected_default_value_modes
     page.get_selected_tracker_item_settings = get_selected_tracker_item_settings
+    page.get_clear_blank_on_update = get_clear_blank_on_update
     return page
 
 

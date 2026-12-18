@@ -118,6 +118,8 @@ def create_validation_page():
             summary_parts.append(f"설정 오류 {config_errors}건")
         if config_warnings:
             summary_parts.append(f"설정 안내 {config_warnings}건")
+        if "blank_clear_cells" in summary_stats:
+            summary_parts.append(f"빈칸으로 덮어쓸 칸 {int(summary_stats['blank_clear_cells'])}개")
         summary_label.setText(" | ".join(summary_parts))
         page.has_blocking_issues = has_blocking_issues
         export_button.setEnabled(True)

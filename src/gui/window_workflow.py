@@ -242,6 +242,7 @@ class WindowWorkflowMixin(_WindowWorkflowMixinComposition):
             selected_default_value_modes=dict(preset.selected_default_value_modes or {}),
             selected_tracker_item_settings=dict(preset.selected_tracker_item_settings or {}),
         )
+        mapping_context.clear_blank_on_update = bool(preset.clear_blank_on_update)
 
     def _collect_workflow_preset(
         self,
@@ -313,6 +314,11 @@ class WindowWorkflowMixin(_WindowWorkflowMixinComposition):
             selected_default_value_modes = dict(getattr(mapping_context, "selected_default_value_modes", {}) or {})
         if not selected_tracker_item_settings and mapping_context is not None:
             selected_tracker_item_settings = dict(getattr(mapping_context, "selected_tracker_item_settings", {}) or {})
+        clear_blank_on_update = bool(getattr(mapping_context, "clear_blank_on_update", False))
+        get_clear_blank = getattr(self.mapping_page, "get_clear_blank_on_update", None)
+        page_clear_blank = get_clear_blank() if callable(get_clear_blank) else None
+        if page_clear_blank is not None:
+            clear_blank_on_update = bool(page_clear_blank)
 
         return GuiWorkflowPreset(
             preset_id=str(preset_id or ""),
@@ -329,6 +335,7 @@ class WindowWorkflowMixin(_WindowWorkflowMixinComposition):
             selected_default_values=selected_default_values,
             selected_default_value_modes=selected_default_value_modes,
             selected_tracker_item_settings=selected_tracker_item_settings,
+            clear_blank_on_update=clear_blank_on_update,
         )
 
     def _current_workflow_scope(self) -> tuple[str, str, str]:
@@ -768,6 +775,7 @@ class WindowWorkflowMixin(_WindowWorkflowMixinComposition):
                 self.session_state.mapping_context.selected_default_value_modes,
                 self.session_state.mapping_context.selected_tracker_item_settings,
                 self.session_state.mapping_context.wizard.state.upload_df,
+                clear_blank_on_update=self.session_state.mapping_context.clear_blank_on_update,
             )
             self._show_page(self.mapping_page)
             return
@@ -825,6 +833,7 @@ class WindowWorkflowMixin(_WindowWorkflowMixinComposition):
             self.session_state.mapping_context.selected_default_value_modes,
             self.session_state.mapping_context.selected_tracker_item_settings,
             self.session_state.mapping_context.wizard.state.upload_df,
+            clear_blank_on_update=self.session_state.mapping_context.clear_blank_on_update,
         )
         self._show_page(self.mapping_page)
 
@@ -839,6 +848,9 @@ class WindowWorkflowMixin(_WindowWorkflowMixinComposition):
         """`validate_mapping` 입력을 검증한다."""
         if self.session_state.mapping_context is None:
             raise ValueError("매핑 컨텍스트가 준비되지 않았습니다.")
+        get_clear_blank = getattr(self.mapping_page, "get_clear_blank_on_update", None)
+        if callable(get_clear_blank):
+            self.session_state.mapping_context.clear_blank_on_update = bool(get_clear_blank())
         validation_context = self._run_with_busy(
             "매핑을 검증하고 payload를 준비하는 중입니다.",
             self.pipeline_service.validate_mapping,

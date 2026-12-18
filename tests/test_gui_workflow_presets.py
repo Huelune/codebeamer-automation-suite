@@ -47,6 +47,7 @@ class GuiWorkflowPresetCollectionTest(unittest.TestCase):
                     selected_tracker_item_settings={
                         "Parent": {"mode": "query", "source_tracker_ids": [99]}
                     },
+                    clear_blank_on_update=True,
                 )
             )
             store.save_tracker_workflow_preset(
@@ -98,6 +99,9 @@ class GuiWorkflowPresetCollectionTest(unittest.TestCase):
                 loaded.selected_tracker_item_settings["Parent"]["source_tracker_ids"],
                 [99],
             )
+            self.assertTrue(loaded.clear_blank_on_update)
+            # 옵션이 생기기 전의 preset(키 없음)은 꺼짐으로 읽는다.
+            self.assertFalse(store._workflow_preset_from_payload({"name": "예전 설정"}).clear_blank_on_update)
 
     def test_duplicate_name_is_rejected_and_named_delete_does_not_touch_legacy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

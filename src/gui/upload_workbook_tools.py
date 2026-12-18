@@ -50,6 +50,7 @@ _SUMMARY_LABELS = {
     "warning_rows": "경고 아이템",
     "config_errors": "설정 오류",
     "config_warnings": "설정 경고",
+    "blank_clear_cells": "빈칸으로 덮어쓸 칸",
 }
 _FAILED_REPORT_COLUMN_LABELS = {
     "source_file": "파일",

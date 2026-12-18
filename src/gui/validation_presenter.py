@@ -396,9 +396,20 @@ class ValidationPresenter:
                 "새 아이템을 넣을 목적지 item이 선택한 트래커의 아이템이 아닙니다.",
                 "parent 값을 선택한 트래커의 아이템 id로 고친 뒤 다시 검증하세요.",
             ),
+            "BLANK_CLEAR_NOT_ALLOWED": (
+                "빈칸이지만 이 필드는 기존 값을 지울 수 없습니다.",
+                "값을 채우거나, 이 열의 수정 체크를 끄거나, "
+                "'덮어쓸 때 빈칸이면 기존 값 지우기'를 끈 뒤 다시 검증하세요.",
+            ),
         }
         if code in messages:
             message, action = messages[code]
+            if code == "BLANK_CLEAR_NOT_ALLOWED":
+                reason_text = {
+                    "reason=mandatory": "필수 필드라서",
+                    "reason=status": "상태 필드라서",
+                }.get(detail, "지우기를 지원하지 않는 필드 형식이라서")
+                message = f"빈칸이지만 {reason_text} 기존 값을 지울 수 없습니다."
             if code == "ITEM_NAME_MISSING":
                 column = "요약"
             if code.startswith("PARENT_ITEM_"):
