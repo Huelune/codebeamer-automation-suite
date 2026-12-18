@@ -300,6 +300,7 @@ class MatchDecision:
     suggested_b_id: int | None = None
     suggested_action: str = ""
     suggested_b_ids: str = ""  # 분석 때 같은 Summary였던 B id 전부. 바뀌면 이어받은 결정을 다시 보게 한다
+    a_id: int | None = None  # 사람이 A 아이템을 찾는 데만 쓴다. 결정표에서 다시 읽지 않는다
 
 
 @dataclass
@@ -344,11 +345,11 @@ def _list_len(value: Any) -> int:
     return len(value) if isinstance(value, list) else 0
 
 
-def _b_record_id(b: ExportSheet, record: pd.Series) -> int | None:
-    """B 레코드의 id. 없거나 숫자가 아니면 None."""
-    if b.id_col is None:
+def _record_id(sheet: ExportSheet, record: pd.Series) -> int | None:
+    """레코드의 id. 없거나 숫자가 아니면 None."""
+    if sheet.id_col is None:
         return None
-    values = record[b.id_col]
+    values = record[sheet.id_col]
     text = HierarchyProcessor._item_id_text(values[0]) if isinstance(values, list) and values else None
     try:
         return int(text) if text is not None else None
@@ -360,7 +361,7 @@ def _b_ids_by_summary(b: ExportSheet) -> dict[str, list[int]]:
     ids: dict[str, list[int]] = {}
     for _, record in b.records.iterrows():
         key = value_key(record[b.summary_col])
-        item_id = _b_record_id(b, record)
+        item_id = _record_id(b, record)
         if key is not None and item_id is not None:
             ids.setdefault(key, []).append(item_id)
     return ids
@@ -399,7 +400,7 @@ def suggest_matches(a: ExportSheet, b: ExportSheet) -> list[tuple[str, int | Non
     b_by_key: dict[str, list[tuple[int, list[str | None]]]] = {}
     for (_, record), chain in zip(b.records.iterrows(), ancestor_keys(b), strict=True):
         key = value_key(record[b.summary_col])
-        item_id = _b_record_id(b, record)
+        item_id = _record_id(b, record)
         if key is not None and item_id is not None:
             b_by_key.setdefault(key, []).append((item_id, chain))
     a_chains = ancestor_keys(a)
@@ -520,7 +521,17 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
                 recheck += 1
         parent_paired += by_parent and (b_id, action) == (suggested_id, suggested_action)
         matches.append(
-            MatchDecision(a_row, key, b_id, action, " / ".join(notes), suggested_id, suggested_action, found_text)
+            MatchDecision(
+                a_row,
+                key,
+                b_id,
+                action,
+                " / ".join(notes),
+                suggested_id,
+                suggested_action,
+                found_text,
+                _record_id(a, record),
+            )
         )
 
     row_ids = [int(value) for value in a.records["_row_id"]]
@@ -564,6 +575,8 @@ SHEET_LISTS = "_목록"
 FIELD_HEADERS = ["A 열", "B 열", "값 비교", "비교한 B 열", "제안 B 열", "제안 값 비교"]
 VALUE_HEADERS = ["A 열", "A 값", "바꿀 값", "건수"]
 MATCH_HEADERS = ["A 행", "A Summary", "B id", "처리", "비고", "제안 B id", "제안 처리", "B 후보 id"]
+# 맨 뒤의 보기용 열. MATCH_HEADERS까지만 읽으므로 이 열이 없는 예전 결정표도 읽힌다
+A_ID_HEADER = "A id"
 EDIT_FILL = PatternFill("solid", fgColor="FFF2CC")
 BAD_FORMAT = (
     "결정표 양식이 맞지 않습니다 -> 중간에 빈 행이나 지운 칸이 있는지 확인해 주세요. "
@@ -618,6 +631,7 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
     for ws, headers in ((fields_ws, FIELD_HEADERS), (values_ws, VALUE_HEADERS), (matches_ws, MATCH_HEADERS)):
         for i, name in enumerate(headers, start=1):
             put(ws, 1, i, name)
+    put(matches_ws, 1, len(MATCH_HEADERS) + 1, A_ID_HEADER)
 
     for r, f in enumerate(decisions.fields, start=2):
         put(fields_ws, r, 1, f.a_col)
@@ -665,7 +679,8 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
         put(matches_ws, r, 6, m.suggested_b_id)
         put(matches_ws, r, 7, m.suggested_action or None)
         put(matches_ws, r, 8, m.suggested_b_ids or None)
-    for col in "FGH":
+        put(matches_ws, r, 9, m.a_id)
+    for col in "FG":
         matches_ws.column_dimensions[col].hidden = True
     action_list = DataValidation(
         type="list", formula1=f'"{ACTION_OVERWRITE},{ACTION_CREATE},{ACTION_DUPLICATE}"', showErrorMessage=True
@@ -799,7 +814,7 @@ def check_decisions(decisions: Decisions, a: ExportSheet, b: ExportSheet) -> lis
     )
     if Counter((m.a_row, m.summary) for m in decisions.matches) != a_records:
         problems.append(Problem(MATCH_STALE, SHEET_MATCHES, 1))
-    b_ids = {item_id for _, record in b.records.iterrows() if (item_id := _b_record_id(b, record)) is not None}
+    b_ids = {item_id for _, record in b.records.iterrows() if (item_id := _record_id(b, record)) is not None}
     used = Counter(m.b_id for m in decisions.matches if m.action == ACTION_OVERWRITE and m.b_id is not None)
     for index, match in enumerate(decisions.matches):
         row = index + 2
