@@ -419,6 +419,94 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(stats.recheck, 1)
         self.assertEqual((decisions.matches[0].action, decisions.matches[0].b_id), ("덮어씀", 102))
 
+    def test_review_lists_item_problems_by_a_id(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_s"],
+            [[1, "P", "x"], [2, "ov", "x"], [3, "dup", "x"], [None, None, "y"], [4, "dup", "x"]],
+            ["ID", "Summary", "secret_s"],
+            [[102, "ov", "x"], [201, "dup", "x"], [202, "dup", "y"]],
+            a_indents=[0, 1, 0, 0, 0],
+            b_indents=[0, 0, 0],
+        )
+        decisions, _ = script.analyze(a, b)
+        items, values = script.review(a, b, decisions)
+        self.assertEqual(
+            [(i.a_id, i.kind, i.level) for i in items],
+            [
+                (3, script.ITEM_UNDECIDED, script.LEVEL_REQUIRED),
+                (4, script.ITEM_UNDECIDED, script.LEVEL_REQUIRED),
+                (2, script.ITEM_MOVED, script.LEVEL_CHECK),
+                (3, script.ITEM_MULTI, script.LEVEL_CHECK),
+            ],
+        )
+        self.assertEqual((items[0].b_ids, items[0].a_row), ("201, 202", 4))
+        self.assertIn("A 트래커에 2개, B 트래커에 2개", items[0].detail)
+        self.assertEqual((items[2].path, items[2].b_ids), ("P", "102"))
+        self.assertIn("'secret_s' 필드에 값이 2개", items[3].detail)
+        self.assertEqual(values, [])
+
+    def test_review_marks_parent_pairs_and_changed_b(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary"],
+            [[1, "c1"], [2, "ov"], [3, "c2"], [4, "ov"]],
+            ["ID", "Summary"],
+            [[101, "c1"], [102, "ov"], [103, "c2"], [104, "ov"]],
+            a_indents=[0, 1, 0, 1],
+            b_indents=[0, 1, 0, 1],
+        )
+        decisions, _ = script.analyze(a, b)
+        items, _ = script.review(a, b, decisions)
+        self.assertEqual(
+            [(i.a_id, i.kind, i.level, i.path) for i in items],
+            [(2, script.ITEM_BY_PARENT, script.LEVEL_INFO, "c1"), (4, script.ITEM_BY_PARENT, script.LEVEL_INFO, "c2")],
+        )
+
+        def edit(saved: Any) -> None:
+            saved.matches[1].action = "새로 만듦"
+
+        decisions, _ = self.reanalyze_after_b_grows(edit)
+        a, b = self.sheets(
+            ["ID", "Summary"],
+            [[1, "secretX"], [2, "secretY"]],
+            ["ID", "Summary"],
+            [[101, "secretY"], [102, "secretX"], [103, "secretY"]],
+        )
+        items, _ = script.review(a, b, decisions)
+        self.assertEqual(
+            [(i.a_id, i.kind, i.b_ids) for i in items], [(2, script.ITEM_B_CHANGED, "101, 103")]
+        )
+
+    def test_review_summarizes_values_and_fields(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_s", "secret_drop", "secret_many", "Parent"],
+            [
+                [1, "one", "old", "d1", "m1", "p"],
+                [2, "two", "gone", None, "m2", "p"],
+                [3, "three", "rep", "d3", None, "p"],
+            ],
+            ["ID", "Summary", "secret_s", "secret_many"],
+            [[9, "x", "Open", "m1"]],
+        )
+        decisions, _ = script.analyze(a, b)
+        decisions.fields = [
+            dataclasses.replace(f, compare=False) if f.a_col == "secret_many" else f for f in decisions.fields
+        ]
+        new_values = {"old": "old", "gone": None, "rep": "Open"}
+        decisions.values = [
+            dataclasses.replace(v, new_value=new_values[v.a_value]) for v in decisions.values if v.a_col == "secret_s"
+        ]
+        _, values = script.review(a, b, decisions)
+        self.assertEqual(
+            [(v.level, v.kind, v.a_col, v.b_col, v.a_value, v.new_value, v.count, v.a_ids) for v in values],
+            [
+                (script.LEVEL_CHECK, script.VALUE_UNKNOWN, "secret_s", "secret_s", "old", "old", 1, "1"),
+                (script.LEVEL_CHECK, script.VALUE_BLANK, "secret_s", "secret_s", "gone", None, 1, "2"),
+                (script.LEVEL_CHECK, script.VALUE_DROPPED, "secret_drop", None, None, None, 2, "1, 3"),
+                (script.LEVEL_INFO, script.VALUE_REPLACED, "secret_s", "secret_s", "rep", "Open", 1, "3"),
+                (script.LEVEL_INFO, script.VALUE_UNCHECKED, "secret_many", "secret_many", None, None, 2, "1, 2"),
+            ],
+        )
+
     def test_rerun_flags_resolved_duplicate_when_b_candidates_change(self) -> None:
         # 중복을 새로 만듦으로 정해 올린 뒤 B를 다시 내보내면 제안은 여전히 중복이지만 B 후보가 바뀐다
         a_rows = [[1, "secretD"], [2, "secretD"]]
@@ -929,6 +1017,22 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assert_safe_screen(text)
         self.assertIsNone(script.read_decisions(path).fields[0].b_col)
+
+    def test_analyze_writes_review_file(self) -> None:
+        a, b = self.make()
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0)
+        self.assert_safe_screen(text)
+        self.assertIn("검토 목록: 필수 0건, 확인 권장 1건, 참고 0건", text)
+        workbook = load_workbook(script.review_path(a))
+        self.assertEqual(workbook.sheetnames, ["개요", "아이템별", "값·필드별"])
+        self.assertEqual([c.value for c in workbook["아이템별"][1]], script.REVIEW_ITEM_HEADERS)
+        values = workbook["값·필드별"]
+        self.assertEqual([c.value for c in values[1]], script.REVIEW_VALUE_HEADERS)
+        self.assertEqual([values.cell(row=2, column=c).value for c in (1, 3, 5, 10)], [
+            script.VALUE_UNKNOWN, "secret_col", "secret_y", "2"
+        ])
+        self.assertEqual(values.max_row, 2)
 
     def test_match_sheet_shows_a_id_and_reads_older_file_without_it(self) -> None:
         a, b = self.make()
