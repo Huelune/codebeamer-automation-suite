@@ -177,12 +177,13 @@ class AnalyzeTest(unittest.TestCase):
         b_headers: list[str],
         b_rows: list[list[Any]],
         a_indents: list[int] | None = None,
+        b_indents: list[int] | None = None,
     ) -> tuple[Any, Any]:
         a_path = write_export(self.dir / "a.xlsx", a_headers, a_rows, a_indents)
-        b_path = write_export(self.dir / "b.xlsx", b_headers, b_rows)
-        options: dict[str, Any] = {"side": "A", "sheet": 0, "header_row": 1, "summary_col": None}
-        a = script.read_export(a_path, with_hierarchy=True, **options)
-        b = script.read_export(b_path, **{**options, "side": "B"}, with_hierarchy=False)
+        b_path = write_export(self.dir / "b.xlsx", b_headers, b_rows, b_indents)
+        options: dict[str, Any] = {"sheet": 0, "header_row": 1, "summary_col": None, "with_hierarchy": True}
+        a = script.read_export(a_path, side="A", **options)
+        b = script.read_export(b_path, side="B", **options)
         return a, b
 
     def match_sheets(self) -> tuple[Any, Any]:
@@ -231,8 +232,67 @@ class AnalyzeTest(unittest.TestCase):
         decisions, _ = script.analyze(*self.match_sheets())
         self.assertEqual(
             [(m.action, m.b_id) for m in decisions.matches],
-            [("덮어씀", 101), ("새로 만듦", None), ("중복", None), ("중복", None), ("중복", None)],
+            [("덮어씀", 101), ("새로 만듦", None), ("새로 만듦", None), ("새로 만듦", None), ("중복", None)],
         )
+
+    def test_a_only_duplicates_are_created_without_note(self) -> None:
+        a, b = self.sheets(["ID", "Summary"], [[1, "secret same"], [2, "secret same"]], ["ID", "Summary"], [[9, "x"]])
+        decisions, stats = script.analyze(a, b)
+        self.assertEqual([(m.action, m.note) for m in decisions.matches], [("새로 만듦", ""), ("새로 만듦", "")])
+        self.assertEqual(stats.duplicate, 0)
+
+    def test_duplicates_are_paired_by_parent(self) -> None:
+        # A: c1 > ov, c2 > ov, c3 > ov / B: c1 > ov(102), c2 > ov(104). c3 아래 ov는 B 후보가 다 짝지어져 새로 만든다
+        a, b = self.sheets(
+            ["ID", "Summary"],
+            [[1, "c1"], [2, "ov"], [3, "c2"], [4, "ov"], [5, "c3"], [6, "ov"]],
+            ["ID", "Summary"],
+            [[101, "c1"], [102, "ov"], [103, "c2"], [104, "ov"]],
+            a_indents=[0, 1, 0, 1, 0, 1],
+            b_indents=[0, 1, 0, 1],
+        )
+        decisions, stats = script.analyze(a, b)
+        self.assertEqual(
+            [(m.action, m.b_id) for m in decisions.matches],
+            [*[("덮어씀", i) for i in (101, 102, 103, 104)], ("새로 만듦", None), ("새로 만듦", None)],
+        )
+        self.assertEqual([m.note for m in decisions.matches[1:4:2]], [script.NOTE_BY_PARENT] * 2)
+        self.assertEqual((stats.parent_paired, stats.duplicate, stats.b_child_records), (2, 0, 2))
+
+    def test_parent_pairing_looks_further_up_and_keeps_ties(self) -> None:
+        # goal은 부모(ov)가 같아 조부모(c1, c2)로 가린다. t는 부모 p가 같은 B 두 건이라 가릴 수 없다
+        a, b = self.sheets(
+            ["ID", "Summary"],
+            [[1, "c1"], [2, "ov"], [3, "goal"], [4, "c2"], [5, "ov"], [6, "goal"], [7, "p"], [8, "t"]],
+            ["ID", "Summary"],
+            [
+                *[[101, "c1"], [102, "ov"], [103, "goal"], [104, "c2"], [105, "ov"], [106, "goal"]],
+                *[[201, "p"], [202, "t"], [203, "p"], [204, "t"]],
+            ],
+            a_indents=[0, 1, 2, 0, 1, 2, 0, 1],
+            b_indents=[0, 1, 2, 0, 1, 2, 0, 1, 0, 1],
+        )
+        decisions, _ = script.analyze(a, b)
+        self.assertEqual([m.b_id for m in decisions.matches[:6]], [101, 102, 103, 104, 105, 106])
+        self.assertEqual([m.action for m in decisions.matches[6:]], ["중복", "중복"])
+
+    def test_single_a_record_picks_b_duplicate_by_parent(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary"],
+            [[1, "c2"], [2, "secret set"]],
+            ["ID", "Summary"],
+            [[101, "c1"], [102, "secret set"], [205, "c2"], [206, "secret set"]],
+            a_indents=[0, 1],
+            b_indents=[0, 1, 0, 1],
+        )
+        decisions, _ = script.analyze(a, b)
+        self.assertEqual((decisions.matches[1].action, decisions.matches[1].b_id), ("덮어씀", 206))
+        self.assertIn(script.NOTE_BY_PARENT, decisions.matches[1].note)
+
+    def test_b_hierarchy_jump_falls_back_to_summary_only(self) -> None:
+        a, b = self.sheets(["ID", "Summary"], [[1, "x"]], ["ID", "Summary"], [[9, "p"], [10, "x"]], b_indents=[0, 2])
+        decisions, stats = script.analyze(a, b)
+        self.assertEqual((decisions.matches[0].b_id, stats.b_child_records), (10, 0))
 
     def test_no_summary_record_is_created_with_note(self) -> None:
         a, b = self.sheets(["ID", "Summary", "n"], [[1, None, "q"]], ["ID", "Summary"], [[9, "x"]])
@@ -298,7 +358,7 @@ class AnalyzeTest(unittest.TestCase):
     def test_stats_counts(self) -> None:
         _, stats = script.analyze(*self.match_sheets())
         self.assertEqual((stats.a_records, stats.b_items), (5, 3))
-        self.assertEqual((stats.overwrite, stats.create, stats.duplicate), (1, 1, 3))
+        self.assertEqual((stats.overwrite, stats.create, stats.duplicate), (1, 3, 1))
 
     def test_hierarchy_stats(self) -> None:
         a, b = self.sheets(
@@ -319,7 +379,7 @@ class AnalyzeTest(unittest.TestCase):
     def test_duplicate_notes_list_b_ids_and_a_side(self) -> None:
         decisions, _ = script.analyze(*self.match_sheets())
         notes = [m.note for m in decisions.matches]
-        self.assertEqual(notes[2:4], [script.NOTE_A_DUP, script.NOTE_A_DUP])
+        self.assertEqual(notes[2:4], ["", ""])  # B에 없어 새로 만든다
         self.assertEqual(notes[4], "B에 같은 Summary 여러 건: 201, 202")
         b_rows = [[100 + i, "dup"] for i in range(12)]
         a, b = self.sheets(["ID", "Summary"], [[1, "dup"]], ["ID", "Summary"], b_rows)
@@ -362,7 +422,7 @@ class AnalyzeTest(unittest.TestCase):
     def test_rerun_flags_resolved_duplicate_when_b_candidates_change(self) -> None:
         # 중복을 새로 만듦으로 정해 올린 뒤 B를 다시 내보내면 제안은 여전히 중복이지만 B 후보가 바뀐다
         a_rows = [[1, "secretD"], [2, "secretD"]]
-        a, b = self.sheets(["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secret_other"]])
+        a, b = self.sheets(["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secretD"]])
         first, _ = script.analyze(a, b)
         path = self.dir / "secret_결정표.xlsx"
         script.write_decisions(path, first, b)
@@ -370,7 +430,7 @@ class AnalyzeTest(unittest.TestCase):
         for match in saved.matches:
             match.action = "새로 만듦"
         a, b = self.sheets(
-            ["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secret_other"], [201, "secretD"], [202, "secretD"]]
+            ["ID", "Summary"], a_rows, ["ID", "Summary"], [[101, "secretD"], [201, "secretD"]]
         )
         decisions, stats = script.analyze(a, b, saved)
         self.assertEqual([m.action for m in decisions.matches], ["새로 만듦", "새로 만듦"])
@@ -869,6 +929,17 @@ class MainTest(unittest.TestCase):
         self.assert_safe_screen(text)
         self.assertIsNone(script.read_decisions(path).fields[0].b_col)
 
+    def test_analyze_screen_shows_b_hierarchy_and_parent_pairs(self) -> None:
+        a = write_export(
+            self.dir / "a_secret.xlsx", ["ID", "Summary"], [[1, "c1"], [2, "ov"], [3, "c2"], [4, "ov"]], [0, 1, 0, 1]
+        )
+        b = write_export(self.dir / "b_secret.xlsx", ["id", "Summary"], [[101, "c1"], [102, "ov"]], [0, 1])
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        self.assertIn("  계층: A 하위 레코드 2건 (가장 깊은 단계 1), B 하위 아이템 1건", text.splitlines())
+        self.assertIn("  매칭: 덮어씀 2 (그중 부모로 짝지음 1), 새로 만듦 2, 중복 0", text.splitlines())
+
     def test_convert_stops_on_duplicates(self) -> None:
         a, b = self.make([[1, "secret one", "secret_x"], [2, "secret one", "secret_y"]])
         self.run_main("analyze", str(a), str(b))
@@ -890,7 +961,7 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main("analyze", str(a), str(b))
         self.assertEqual(code, 0)
         lines = text.splitlines()
-        self.assertEqual(lines[1], "  계층: 하위 레코드 2건 (가장 깊은 단계 2)")
+        self.assertEqual(lines[1], "  계층: A 하위 레코드 2건 (가장 깊은 단계 2), B 하위 아이템 0건")
         self.assertFalse(any("앞 공백" in line for line in lines))
         self.assert_safe_screen(text)
 
@@ -899,7 +970,7 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main("analyze", str(a), str(b))
         self.assertEqual(code, 0)
         lines = text.splitlines()
-        self.assertEqual(lines[1], "  계층: 하위 레코드 0건 (가장 깊은 단계 0)")
+        self.assertEqual(lines[1], "  계층: A 하위 레코드 0건 (가장 깊은 단계 0), B 하위 아이템 0건")
         self.assertIn("  경고: Summary 앞 공백 1건 -> 계층은 셀 들여쓰기 서식으로만 읽습니다", lines)
         self.assert_safe_screen(text)
 
