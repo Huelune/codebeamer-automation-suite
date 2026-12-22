@@ -1627,7 +1627,7 @@ def run_convert(
         f"값: 바꾼 칸 {s.replaced_cells}, 비운 칸 {s.blanked_cells}"
     )
     print("받을 트래커(B)에 올릴 파일(헤더 행 1)과 결과 정리 파일을 A 파일과 같은 폴더에 만들었습니다.")
-    print("다음: 배치 작업의 혼합 처리로 검증까지 돌려 보세요. 빈칸으로 B 값을 지우는 업로드 옵션은 아직 없습니다.")
+    print("다음: 배치 작업의 혼합 처리로 검증까지 돌려 보세요. 빈칸으로 B 값을 지울 필드는 매핑 표에서 고릅니다.")
     warn_if_open(decision_path(a_path))
     return 0
 

@@ -148,6 +148,8 @@ class GuiWorkflowPreset:
     selected_default_values: dict[str, str] = field(default_factory=dict)
     selected_default_value_modes: dict[str, OperationScope] = field(default_factory=dict)
     selected_tracker_item_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 매핑 화면에서 '빈칸이면 지우기'를 고른 Excel 열. 이 키가 없는 예전 preset은 고른 열이 없다.
+    clear_blank_columns: list[str] = field(default_factory=list)
 
 
 class KeyringCredentialStore:
@@ -678,6 +680,11 @@ class GuiSettingsStore:
                 for key, value in self._dict_payload(payload.get("selected_tracker_item_settings")).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            clear_blank_columns=(
+                [str(column) for column in raw_clear_columns if str(column).strip()]
+                if isinstance(raw_clear_columns := payload.get("clear_blank_columns"), list)
+                else []
+            ),
         )
 
     def _workflow_preset_payload(self, preset: GuiWorkflowPreset) -> dict[str, Any]:
@@ -728,6 +735,7 @@ class GuiSettingsStore:
                 for key, value in dict(preset.selected_tracker_item_settings or {}).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            "clear_blank_columns": list(preset.clear_blank_columns),
         }
 
     def _tracker_workflow_preset_payload(
@@ -781,6 +789,7 @@ class GuiSettingsStore:
                 for key, value in dict(preset.selected_tracker_item_settings or {}).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            "clear_blank_columns": list(preset.clear_blank_columns),
         }
 
     def save_workflow_preset(self, preset: GuiWorkflowPreset) -> None:

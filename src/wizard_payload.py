@@ -343,7 +343,7 @@ class WizardPayloadMixin:
         duplicate_item_ids: set[int],
         fetch_existing_item: bool,
         target_item_id: int | None = None,
-    ) -> tuple[int, dict[str, Any]]:
+    ) -> tuple[int, dict[str, Any], int]:
         return self.update_payloads._build_update_row_payload(
             row,
             row_id,

@@ -351,6 +351,103 @@ class GuiPagesUploadPageTest(unittest.TestCase):
             page.close()
             self._app.setStyleSheet(previous_stylesheet)
 
+    def test_clear_blank_is_chosen_per_column(self) -> None:
+        def field(name: str, field_type: str = "TextField", **extra: object) -> dict[str, object]:
+            return {
+                "field_name": name,
+                "field_type": field_type,
+                "multiple_values": False,
+                "is_supported": True,
+                "mandatory": False,
+                "tracker_item_field": name,
+                "payload_target_kind": "custom_field",
+                **extra,
+            }
+
+        schema_df = pd.DataFrame([
+            field("Summary", tracker_item_field="name", payload_target_kind="builtin_field"),
+            field("Status", "OptionChoiceField", tracker_item_field="status", payload_target_kind="builtin_field"),
+            field("Must", mandatory=True),
+            field("Link", "UrlField"),
+            field("Note"),
+            field("Detail"),
+        ])
+        columns = ["Summary", "Status", "Must", "Link", "Note", "Detail"]
+        page = create_mapping_page(lambda *_args: None)
+
+        def load(upload_mode: str, saved: list[str]) -> None:
+            page.load_context(
+                upload_mode,
+                columns,
+                schema_df,
+                {column: column for column in columns},
+                {column: {"create": True, "update": True} for column in columns},
+                [],
+                {},
+                {},
+                {},
+                clear_blank_columns=saved,
+            )
+            page.show()
+            self._app.processEvents()
+
+        table = page.mapping_table
+        clear_column = next(
+            index
+            for index in range(table.columnCount())
+            if table.horizontalHeaderItem(index).text() == "빈칸이면 지우기"
+        )
+
+        def clear_box(column: str):
+            return table.cellWidget(columns.index(column), clear_column)
+
+        try:
+            self.assertIsNone(page.get_clear_blank_columns())  # 아직 불러오지 않았다
+
+            load("create", ["Note"])
+            self.assertTrue(table.isColumnHidden(clear_column))
+            self.assertFalse(page.clear_blank_all_checkbox.isVisible())
+            self.assertEqual(page.get_clear_blank_columns(), [])
+
+            # 저장해 둔 선택을 되살린다. 지울 수 없는 필드는 저장돼 있어도 고르지 않는다
+            load("upsert", ["Status", "Must", "Note", "없는 열"])
+            self.assertFalse(table.isColumnHidden(clear_column))
+            self.assertTrue(page.clear_blank_all_checkbox.isVisible())
+            self.assertEqual(page.get_clear_blank_columns(), ["Note"])
+            self.assertEqual(
+                {column: clear_box(column).isEnabled() for column in columns},
+                {"Summary": False, "Status": False, "Must": False, "Link": False, "Note": True, "Detail": True},
+            )
+            for column, reason in (("Status", "상태"), ("Must", "필수"), ("Link", "형식")):
+                self.assertIn(reason, clear_box(column).toolTip())
+            self.assertFalse(page.clear_blank_all_checkbox.isChecked())
+
+            page.clear_blank_all_checkbox.click()
+            self.assertEqual(page.get_clear_blank_columns(), ["Note", "Detail"])
+            clear_box("Note").click()
+            self.assertEqual(page.get_clear_blank_columns(), ["Detail"])
+            self.assertFalse(page.clear_blank_all_checkbox.isChecked())
+
+            # 수정 체크를 끈 열은 덮어쓰지 않으므로 지우지도 않는다. 다시 켜면 선택이 돌아온다
+            update_box = table.cellWidget(columns.index("Detail"), 1)
+            update_box.click()
+            self.assertFalse(clear_box("Detail").isEnabled())
+            self.assertEqual(page.get_clear_blank_columns(), [])
+            update_box.click()
+            self.assertEqual(page.get_clear_blank_columns(), ["Detail"])
+
+            # 지울 수 없는 필드로 매핑을 바꾸면 선택이 풀린다
+            field_combo = next(
+                table.cellWidget(columns.index("Detail"), index)
+                for index in range(table.columnCount())
+                if table.horizontalHeaderItem(index).text() == "Codebeamer 필드"
+            )
+            field_combo.setCurrentText("Must")
+            self.assertFalse(clear_box("Detail").isChecked())
+            self.assertEqual(page.get_clear_blank_columns(), [])
+        finally:
+            page.close()
+
     def test_root_item_page_is_a_concrete_widget_subclass(self) -> None:
         page = create_root_item_page(lambda *_args: None)
 

@@ -99,6 +99,7 @@ class WizardPayloadCacheService:
             target_item_id: int | None = None
             parent_item_id: int | None = None
             parent_ignored = False
+            blank_clear_count = 0
             try:
                 payload_json = None
                 if upload_mode == "update":
@@ -111,7 +112,7 @@ class WizardPayloadCacheService:
                             row_id=row_id,
                             detail="update mode requires an Excel 'id' column",
                         )
-                    target_item_id, payload_json = self._build_update_row_payload(
+                    target_item_id, payload_json, blank_clear_count = self._build_update_row_payload(
                         row,
                         row_id,
                         id_column_name=id_column_name,
@@ -133,7 +134,7 @@ class WizardPayloadCacheService:
                             payload_json = self._build_row_payload(row, row_id)
                         else:
                             operation = "update"
-                            target_item_id, payload_json = self._build_update_row_payload(
+                            target_item_id, payload_json, blank_clear_count = self._build_update_row_payload(
                                 row,
                                 row_id,
                                 id_column_name=id_column_name,
@@ -161,6 +162,7 @@ class WizardPayloadCacheService:
                     "_parent_item_id": parent_item_id,
                     "_parent_ignored": parent_ignored,
                     "_operation": operation,
+                    "_blank_clear_count": blank_clear_count,
                     "payload_json": payload_json,
                     "payload_status": PayloadStatus.READY.value,
                     "payload_error": None,
@@ -174,6 +176,7 @@ class WizardPayloadCacheService:
                     "_parent_item_id": None,
                     "_parent_ignored": False,
                     "_operation": operation,
+                    "_blank_clear_count": 0,
                     "payload_json": None,
                     "payload_status": PayloadStatus.FAILED.value,
                     "payload_error": str(exc),
