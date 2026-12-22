@@ -401,6 +401,13 @@ def ancestor_keys(sheet: ExportSheet) -> list[list[str | None]]:
     return chains
 
 
+def parent_paths(sheet: ExportSheet) -> list[str]:
+    """레코드마다 위에서부터 적은 상위 경로."""
+    return [
+        " > ".join(key or "(Summary 없음)" for key in reversed(chain)) or "(최상위)" for chain in ancestor_keys(sheet)
+    ]
+
+
 def common_parents(a_chain: list[str | None], b_chain: list[str | None]) -> int:
     """부모부터 몇 단계 위까지 Summary가 같은지. Summary 없는 조상에서 멈춘다."""
     count = 0
@@ -764,13 +771,12 @@ def review(a: ExportSheet, b: ExportSheet, decisions: Decisions) -> tuple[list[I
     items: list[ItemReview] = []
     # 값 시트에 적을 A 아이템 ID. ID가 없으면 A 파일 행, 이관에서 제외했으면 None
     labels: list[str | None] = []
-    for (_, record), chain, m in zip(a.records.iterrows(), ancestor_keys(a), decisions.matches, strict=True):
+    for (_, record), path, m in zip(a.records.iterrows(), parent_paths(a), decisions.matches, strict=True):
         a_id = _record_id(a, record)
         excluded = m.action == ACTION_EXCLUDE
         labels.append(None if excluded else str(a_id) if a_id is not None else f"{m.a_row}행")
         found = b_ids.get(m.summary, []) if m.summary is not None else []
         same = f"Summary가 같은 아이템이 A 트래커에 {a_counts[m.summary]}개, B 트래커에 {len(found)}개 있습니다. "
-        path = " > ".join(key or "(Summary 없음)" for key in reversed(chain)) or "(최상위)"
         rows: list[tuple[str, str, str]] = []  # (구분, 상세 설명, 관련 B 아이템 ID)
         if excluded:
             text = "이 아이템은 이관하지 않습니다. "
@@ -870,6 +876,10 @@ def upload_path(a_path: Path) -> Path:
 
 def review_path(a_path: Path) -> Path:
     return a_path.with_name(f"{a_path.stem}_검토.xlsx")
+
+
+def result_path(a_path: Path) -> Path:
+    return a_path.with_name(f"{a_path.stem}_결과정리.xlsx")
 
 
 def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
@@ -1034,15 +1044,10 @@ SHEET_REVIEW_VALUES = "값·필드별"
 
 def write_review(path: Path, items: list[ItemReview], values: list[ValueReview]) -> None:
     """검토 목록을 쓴다. 개요 시트에 이관 방식과 구분별 건수를 적는다."""
-    workbook = Workbook()
-    overview = workbook.active
-    assert overview is not None
-    overview.title = "개요"
     counts = Counter((SHEET_REVIEW_ITEMS, i.kind) for i in items)
     counts.update((SHEET_REVIEW_VALUES, v.kind) for v in values)
     summary: list[list[Any]] = [[line] for line in REVIEW_OVERVIEW] + [["시트", "구분", "조치 필요도", "건수"]]
     summary += [[sheet, kind, REVIEW_KINDS[kind][0], count] for (sheet, kind), count in counts.items()]
-    sheets: list[tuple[Any, list[list[Any]], list[int], set[int]]] = [(overview, summary, [60, 24, 12, 8], set())]
     item_rows = [
         [i.a_id, i.summary, i.path, i.kind, i.level, i.detail, i.b_ids or None, i.todo, i.a_row] for i in items
     ]
@@ -1050,10 +1055,101 @@ def write_review(path: Path, items: list[ItemReview], values: list[ValueReview])
         [v.kind, v.level, v.a_col, v.b_col, v.a_value, v.new_value, v.count, v.detail, v.todo, v.a_ids]
         for v in values
     ]
-    for title, headers, rows, widths, wrap in (
-        (SHEET_REVIEW_ITEMS, REVIEW_ITEM_HEADERS, item_rows, [12, 36, 40, 20, 10, 60, 18, 60, 9], {6, 8}),
-        (SHEET_REVIEW_VALUES, REVIEW_VALUE_HEADERS, value_rows, [18, 10, 20, 20, 24, 24, 9, 60, 60, 40], {8, 9}),
-    ):
+    _write_report(
+        path,
+        summary,
+        [60, 24, 12, 8],
+        [
+            (SHEET_REVIEW_ITEMS, REVIEW_ITEM_HEADERS, item_rows, [12, 36, 40, 20, 10, 60, 18, 60, 9], {6, 8}),
+            (SHEET_REVIEW_VALUES, REVIEW_VALUE_HEADERS, value_rows, [18, 10, 20, 20, 24, 24, 9, 60, 60, 40], {8, 9}),
+        ],
+    )
+
+
+# 결과 정리: 변환할 때 확정된 내용. 검토 목록처럼 이 도구의 용어를 쓰지 않는다
+RESULT_ACTIONS = {ACTION_OVERWRITE: "업데이트", ACTION_CREATE: "신규 생성", ACTION_EXCLUDE: "이관 제외"}
+RESULT_ITEM_HEADERS = ["A 아이템 ID", "Summary", "상위 경로", "처리 결과", "B 아이템 ID", "A 파일 행"]
+RESULT_VALUE_HEADERS = ["구분", "A 필드", "B 필드", "A 값", "이관 값", "아이템 수", "A 아이템 ID"]
+RESULT_FIELD_HEADERS = ["A 필드", "값이 있는 아이템 수", "A 아이템 ID"]
+SHEET_RESULT_VALUES = "값 변경"
+SHEET_RESULT_FIELDS = "이관하지 않은 필드"
+RESULT_OVERVIEW = [
+    "A 트래커의 아이템을 B 트래커로 이관하는 업로드 파일의 내용",
+    "",
+    "업로드하기 전에 만든 목록입니다. 업로드 성공 여부와 새로 생성되는 B 아이템의 ID는 들어 있지 않습니다.",
+    "",
+    "처리 결과",
+    "- 업데이트: 기존 B 아이템(B 아이템 ID)의 필드를 A 값으로 바꿉니다. B 트래커에서의 위치는 그대로입니다.",
+    "- 신규 생성: B 트래커에 새 아이템을 생성합니다. ID는 업로드할 때 정해지므로 B 아이템 ID가 비어 있습니다.",
+    "- 이관 제외: 업로드 파일에 없습니다. 하위 아이템은 각자의 처리 결과를 따릅니다. 다른 두 시트에서는 세지 않습니다.",
+    "",
+    "시트",
+    f"- {SHEET_REVIEW_ITEMS}: A 아이템마다 한 줄입니다.",
+    f"- {SHEET_RESULT_VALUES}: 다른 값으로 바꾸거나 비운 필드 값입니다. 여기에 없는 값은 그대로 이관합니다.",
+    f"- {SHEET_RESULT_FIELDS}: 대응하는 B 필드를 정하지 않은 A 필드 중 값이 있던 필드입니다.",
+    "",
+    "참고",
+    "- 값을 하나만 받는 B 필드에는 여러 값 중 첫 번째 값만 이관됩니다. 이 목록에는 따로 표시하지 않습니다.",
+    "- 업데이트하는 아이템에서 비운 값이 B의 기존 값을 지우는지는 업로드 설정에 따릅니다.",
+    "",
+]
+
+
+def write_result(path: Path, a: ExportSheet, b: ExportSheet, decisions: Decisions) -> None:
+    """검사를 통과한 결정으로 결과 정리를 쓴다. 업로드 파일에 실제로 들어간 것과 같은 규칙으로 고른다."""
+    # 분석한 뒤에 버리거나 비교를 끈 필드의 값 행은 결정표에 남아 있어도 적용되지 않는다. 겹친 행은 마지막이 이긴다
+    compared = {f.a_col for f in decisions.fields if f.compare and f.b_col is not None}
+    applied = {(v.a_col, v.a_value): v for v in decisions.values if v.a_col in compared}
+    matches = sorted(decisions.matches, key=lambda m: m.a_row)  # 사용자가 매칭 시트를 정렬했을 수 있다
+    _, values = review(a, b, Decisions(decisions.fields, list(applied.values()), matches))
+    item_rows = [
+        [
+            _record_id(a, record),
+            m.summary,
+            parents,
+            RESULT_ACTIONS[m.action],
+            m.b_id if m.action == ACTION_OVERWRITE else None,
+            m.a_row,
+        ]
+        for (_, record), parents, m in zip(a.records.iterrows(), parent_paths(a), matches, strict=True)
+    ]
+    value_rows = [
+        [v.kind, v.a_col, v.b_col, v.a_value, v.new_value, v.count, v.a_ids]
+        for v in values
+        if v.kind in (VALUE_REPLACED, VALUE_BLANK) and v.count
+    ]
+    field_rows = [[v.a_col, v.count, v.a_ids] for v in values if v.kind == VALUE_DROPPED]
+    actions = Counter(row[3] for row in item_rows)
+    kinds = Counter(row[0] for row in value_rows)
+    overview: list[list[Any]] = [[line] for line in RESULT_OVERVIEW] + [["항목", "건수"]]
+    overview += [[label, actions[label]] for label in RESULT_ACTIONS.values()]
+    overview += [[kind, kinds[kind]] for kind in (VALUE_REPLACED, VALUE_BLANK)]
+    overview.append([SHEET_RESULT_FIELDS, len(field_rows)])
+    _write_report(
+        path,
+        overview,
+        [60, 8],
+        [
+            (SHEET_REVIEW_ITEMS, RESULT_ITEM_HEADERS, item_rows, [12, 50, 50, 12, 12, 10], set()),
+            (SHEET_RESULT_VALUES, RESULT_VALUE_HEADERS, value_rows, [10, 24, 24, 30, 30, 10, 60], set()),
+            (SHEET_RESULT_FIELDS, RESULT_FIELD_HEADERS, field_rows, [30, 20, 60], set()),
+        ],
+    )
+
+
+def _write_report(
+    path: Path,
+    overview: list[list[Any]],
+    overview_widths: list[int],
+    tables: list[tuple[str, list[str], list[list[Any]], list[int], set[int]]],
+) -> None:
+    """개요 시트와 표 시트들을 쓴다. 표는 (시트 이름, 헤더, 행, 열 너비, 줄바꿈할 열 번호)다."""
+    workbook = Workbook()
+    first = workbook.active
+    assert first is not None
+    first.title = "개요"
+    sheets: list[tuple[Any, list[list[Any]], list[int], set[int]]] = [(first, overview, overview_widths, set())]
+    for title, headers, rows, widths, wrap in tables:
         ws = workbook.create_sheet(title)
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(rows) + 1}"
@@ -1068,7 +1164,7 @@ def write_review(path: Path, items: list[ItemReview], values: list[ValueReview])
                     cell.alignment = Alignment(wrap_text=True, vertical="top")
         for c, width in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(c)].width = width
-        if ws is not overview:
+        if ws is not first:
             for cell in ws[1]:
                 cell.font = Font(bold=True)
     _save_workbook(workbook, path)
@@ -1437,13 +1533,14 @@ def run_convert(
         print("결정표를 고친 뒤 convert를 다시 돌려 주세요.")
         return 1
     s = write_upload_file(a_source, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=header_row)
+    write_result(result_path(a_path), a, b, decisions)
     excluded = f", 제외 {s.excluded}" if s.excluded else ""
     print(f"[변환] 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}{excluded}")
     print(
         f"  열: 옮김 {s.columns_kept}, 버림 {s.columns_dropped} / "
         f"값: 바꾼 칸 {s.replaced_cells}, 비운 칸 {s.blanked_cells}"
     )
-    print("B 업로드 파일을 A 파일과 같은 폴더에 만들었습니다. 헤더 행은 1입니다.")
+    print("B 업로드 파일(헤더 행 1)과 결과 정리 파일을 A 파일과 같은 폴더에 만들었습니다.")
     print("다음: 배치 작업의 혼합 처리로 검증까지 돌려 보세요. 빈칸으로 B 값을 지우는 업로드 옵션은 아직 없습니다.")
     return 0
 
