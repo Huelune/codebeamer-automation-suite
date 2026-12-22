@@ -133,7 +133,7 @@ class OutputOrderTest(unittest.TestCase):
         # 0 P(덮어씀, d0) > 1 C(덮어씀, d1)
         records = records_of([(0, None, 0), (1, 0, 1)])
         actions = {0: script.ACTION_OVERWRITE, 1: script.ACTION_OVERWRITE}
-        self.assertEqual(script.plan_output_order(records, actions), ([(0, 0), (1, 0)], set()))
+        self.assertEqual(script.plan_output_order(records, actions), ([(0, 0), (1, 0)], set(), {}))
 
     def test_moves_overwrite_under_new_parent_to_end(self) -> None:
         # 0 P(새로 만듦, d0) > 1 C(덮어씀, d1) > 2 C1(새로 만듦, d2); 3 D(새로 만듦, d1, 부모 0)
@@ -146,7 +146,7 @@ class OutputOrderTest(unittest.TestCase):
         }
         self.assertEqual(
             script.plan_output_order(records, actions),
-            ([(0, 0), (3, 0), (1, 1), (2, 1)], {1}),
+            ([(0, 0), (3, 0), (1, 1), (2, 1)], {1}, {}),
         )
 
     def test_moves_nested_case_again(self) -> None:
@@ -160,7 +160,36 @@ class OutputOrderTest(unittest.TestCase):
         }
         self.assertEqual(
             script.plan_output_order(records, actions),
-            ([(0, 0), (1, 1), (2, 1), (3, 3)], {1, 3}),
+            ([(0, 0), (1, 1), (2, 1), (3, 3)], {1, 3}, {}),
+        )
+
+    def test_excluded_record_is_skipped_and_new_children_follow_b_parent(self) -> None:
+        # 0 P(덮어씀, d0) > 1 X(제외, d1) > 2 C(새로, d2) > 3 C1(새로, d3); 4 D(새로, d1, 부모 0)
+        records = records_of([(0, None, 0), (1, 0, 1), (2, 1, 2), (3, 2, 3), (4, 0, 1)])
+        actions = dict.fromkeys(range(5), script.ACTION_CREATE)
+        actions |= {0: script.ACTION_OVERWRITE, 1: script.ACTION_EXCLUDE}
+        # B id가 없으면 남은 가장 가까운 상위로 한 단계 올라간다
+        self.assertEqual(
+            script.plan_output_order(records, actions), ([(0, 0), (2, 1), (3, 1), (4, 0)], set(), {})
+        )
+        # B id가 있으면 그 B 아이템 아래에 만들도록 맨 아래 최상위 블록으로 옮긴다
+        self.assertEqual(
+            script.plan_output_order(records, actions, {1: 101}),
+            ([(0, 0), (4, 0), (2, 2), (3, 2)], set(), {2: 101}),
+        )
+
+    def test_nested_exclusion_passes_b_parent_down(self) -> None:
+        # 0 X(제외, B 101, d0) > 1 Y(제외, d1) > 2 C(새로, d2) > 3 E(덮어씀, d3); 4 D(덮어씀, d1, 부모 0)
+        records = records_of([(0, None, 0), (1, 0, 1), (2, 1, 2), (3, 2, 3), (4, 0, 1)])
+        actions = {
+            0: script.ACTION_EXCLUDE,
+            1: script.ACTION_EXCLUDE,
+            2: script.ACTION_CREATE,
+            3: script.ACTION_OVERWRITE,
+            4: script.ACTION_OVERWRITE,
+        }
+        self.assertEqual(
+            script.plan_output_order(records, actions, {0: 101}), ([(4, 1), (2, 2), (3, 3)], {3}, {2: 101})
         )
 
 
@@ -443,6 +472,7 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIn("A 트래커에 2개, B 트래커에 2개", items[0].detail)
         self.assertEqual((items[2].path, items[2].b_ids), ("P", "102"))
         self.assertIn("'secret_s' 필드에 값이 2개", items[3].detail)
+        self.assertIn("첫 번째 값만 이관되고 나머지는 오류 표시 없이 빠지므로", items[3].todo)
         self.assertEqual(values, [])
 
     def test_review_marks_parent_pairs_and_changed_b(self) -> None:
@@ -475,6 +505,48 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(
             [(i.a_id, i.kind, i.b_ids) for i in items], [(2, script.ITEM_B_CHANGED, "101, 103")]
         )
+
+    def test_excluded_records_leave_values_warnings_and_review(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_s"],
+            [[1, "X", "only"], [None, None, "x"], [2, "C", "new"], [3, "Y", "x"], [4, "D", "x"], [5, None, "x"]],
+            ["ID", "Summary", "secret_s"],
+            [[101, "X", "x"]],
+            a_indents=[0, 0, 1, 0, 1, 0],
+        )
+        first, before = script.analyze(a, b)
+        self.assertEqual((before.multi_value, before.no_summary, before.excluded), (1, 1, 0))
+        self.assertEqual([v.a_value for v in first.values], ["only", "new"])
+        for index in (0, 2, 4):
+            first.matches[index].action = script.ACTION_EXCLUDE
+        decisions, stats = script.analyze(a, b, first)
+        self.assertEqual(
+            [(m.action, m.b_id) for m in decisions.matches],
+            [("제외", 101), ("새로 만듦", None), ("제외", None), ("새로 만듦", None), ("제외", None)],
+        )
+        self.assertEqual((stats.excluded, stats.lifted, stats.recheck), (3, 1, 0))
+        self.assertEqual((stats.multi_value, stats.no_summary), (0, 0))
+        self.assertEqual([v.a_value for v in decisions.values], ["new"])
+        self.assertEqual([script.NOTE_LIFTED in m.note for m in decisions.matches], [False, False, True, False, False])
+        items, values = script.review(a, b, decisions)
+        self.assertEqual(
+            [(i.a_id, i.kind, i.level, i.b_ids) for i in items],
+            [
+                (3, script.ITEM_LIFTED, script.LEVEL_CHECK, ""),
+                (1, script.ITEM_EXCLUDED, script.LEVEL_INFO, "101"),
+                (5, script.ITEM_EXCLUDED, script.LEVEL_INFO, ""),
+            ],
+        )
+        self.assertIn("ID 101", items[1].detail)
+        self.assertEqual([(v.a_value, v.a_ids) for v in values], [("new", "2")])
+
+    def test_exclusion_is_not_flagged_when_b_changes(self) -> None:
+        def edit(saved: Any) -> None:
+            saved.matches[1].action = script.ACTION_EXCLUDE
+
+        decisions, stats = self.reanalyze_after_b_grows(edit)
+        self.assertEqual((decisions.matches[1].action, stats.recheck), (script.ACTION_EXCLUDE, 0))
+        self.assertNotIn(script.NOTE_B_CHANGED, decisions.matches[1].note)
 
     def test_review_summarizes_values_and_fields(self) -> None:
         a, b = self.sheets(
@@ -673,7 +745,8 @@ class DecisionFileTest(unittest.TestCase):
         wb = self.written()
         field_formulas = [v.formula1 for v in wb["필드"].data_validations.dataValidation]
         self.assertIn('"예,아니오"', field_formulas)
-        self.assertEqual([v.formula1 for v in wb["매칭"].data_validations.dataValidation], ['"덮어씀,새로 만듦,중복"'])
+        match_formulas = [v.formula1 for v in wb["매칭"].data_validations.dataValidation]
+        self.assertEqual(match_formulas, ['"덮어씀,새로 만듦,제외,중복"'])
         for name in ("필드", "매칭"):
             self.assertTrue(all(v.showErrorMessage for v in wb[name].data_validations.dataValidation))
         self.assertFalse(any(v.showErrorMessage for v in wb["값"].data_validations.dataValidation))
@@ -763,6 +836,16 @@ class CheckDecisionsTest(unittest.TestCase):
             ),
             ("create ignores id", {"matches": [m[0], m[1], replace(m[2], b_id=999)]}, []),
             (
+                "exclude may share id or leave it blank",
+                {"matches": [m[0], replace(m[1], action="제외", b_id=101), replace(m[2], action="제외")]},
+                [],
+            ),
+            (
+                "exclude with unknown id",
+                {"matches": [m[0], m[1], replace(m[2], action="제외", b_id=999)]},
+                [P(script.MATCH_NO_ID, "매칭", 4)],
+            ),
+            (
                 "no summary after whole-sheet problem",
                 {"matches": [m[0], m[1], replace(m[2], summary=None)]},
                 [P(script.MATCH_STALE, "매칭", 1), P(script.MATCH_NO_SUMMARY, "매칭", 4)],
@@ -785,6 +868,15 @@ class CheckDecisionsTest(unittest.TestCase):
                 script.Problem(script.MATCH_SAME_ID, "매칭", 3),
             ],
         )
+
+    def test_excluded_record_may_lack_summary(self) -> None:
+        a, b = self.read([*self.a_rows, [4, None, "x", "p"]])
+        decisions, _ = script.analyze(a, b)
+        self.assertEqual(
+            script.check_decisions(decisions, a, b), [script.Problem(script.MATCH_NO_SUMMARY, "매칭", 5)]
+        )
+        decisions.matches[3].action = script.ACTION_EXCLUDE
+        self.assertEqual(script.check_decisions(decisions, a, b), [])
 
     def test_changed_a_file_is_stale(self) -> None:
         a, _ = self.read([*self.a_rows, [4, "four", "x", "p"]])
@@ -910,6 +1002,42 @@ class WriteUploadFileTest(unittest.TestCase):
         parents = list(again.records["parent_row_id"])
         self.assertEqual(parents[3], again.records["_row_id"].iloc[2])
         self.assertEqual(stats.moved, 1)
+
+    def exclude_second(self, b_id: int | None) -> tuple[Any, Any]:
+        """P(새로) > X(제외) > C(새로, 두 줄) > C1(새로), Q(새로)를 쓴다."""
+        a_path, a, b, decisions = self.build(
+            ["ID", "Summary", "B_a"],
+            [[1, "P", "x"], [2, "X", "x"], [3, "C", "x"], [None, None, "y"], [4, "C1", "x"], [5, "Q", "x"]],
+            [[101, "X", "x"]],
+            indents=[0, 1, 2, 0, 3, 0],
+        )
+        decisions.matches[1].action = script.ACTION_EXCLUDE
+        decisions.matches[1].b_id = b_id
+        self.assertEqual(script.check_decisions(decisions, a, b), [])
+        stats, out = self.write(a_path, a, b, decisions)
+        self.assertEqual((stats.overwrite, stats.create, stats.excluded, stats.moved), (0, 4, 1, 0))
+        return load_workbook(out).worksheets[0], self.reread(out)
+
+    def test_excluded_record_with_b_id_keeps_children_under_that_item(self) -> None:
+        sheet, again = self.exclude_second(101)
+        self.assertEqual([c.value for c in sheet[1]], ["id", "Summary", "B_a", "parent"])
+        self.assertEqual(
+            [[c.value for c in row] for row in sheet.iter_rows(min_row=2)],
+            [
+                [None, "P", "x", None],
+                [None, "Q", "x", None],
+                [None, "C", "x", 101],
+                [None, None, "y", None],
+                [None, "C1", "x", None],
+            ],
+        )
+        self.assertEqual(list(again.records["depth"]), [0, 0, 0, 1])
+
+    def test_excluded_record_without_b_id_lifts_children(self) -> None:
+        sheet, again = self.exclude_second(None)
+        self.assertEqual([c.value for c in sheet[1]], ["id", "Summary", "B_a"])
+        self.assertEqual(list(again.records["Summary"]), ["P", "C", "C1", "Q"])
+        self.assertEqual(list(again.records["depth"]), [0, 1, 2, 0])
 
     def test_unmoved_indent_is_kept(self) -> None:
         a_path, a, b, decisions = self.build(
@@ -1061,6 +1189,31 @@ class MainTest(unittest.TestCase):
         self.assert_safe_screen(text)
         self.assertIn("  계층: A 하위 레코드 2건 (가장 깊은 단계 1), B 하위 아이템 1건", text.splitlines())
         self.assertIn("  매칭: 덮어씀 2 (그중 부모로 짝지음 1), 새로 만듦 2, 중복 0", text.splitlines())
+
+    def test_excluding_in_match_sheet(self) -> None:
+        headers = ["ID", "Summary"]
+        rows = [[1, "secret p"], [2, "secret c"], [3, "secret q"]]
+        a = write_export(self.dir / "a_secret.xlsx", headers, rows, [0, 1, 0])
+        b = write_export(self.dir / "b_secret.xlsx", headers, [[101, "secret q"]])
+        self.run_main("analyze", str(a), str(b))
+        path = script.decision_path(a)
+        workbook = load_workbook(path)
+        sheet = workbook[script.SHEET_MATCHES]
+        self.assertIn("제외", sheet.data_validations.dataValidation[0].formula1)
+        sheet["D2"].value = sheet["D4"].value = "제외"
+        workbook.save(path)
+        code, text = self.run_main("analyze", str(a), str(b))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        self.assertIn(
+            "  매칭: 덮어씀 0, 새로 만듦 1, 중복 0, 제외 2 (그중 하위가 위 단계로 올라감 1)", text.splitlines()
+        )
+        code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        self.assertIn("[변환] 덮어씀 0, 새로 만듦 1, 제외 2", text.splitlines())
+        sheet = load_workbook(script.upload_path(a)).worksheets[0]
+        self.assertEqual([c.value for c in sheet["B"]], ["Summary", "secret c"])
 
     def test_convert_stops_on_duplicates(self) -> None:
         a, b = self.make([[1, "secret one", "secret_x"], [2, "secret one", "secret_y"]])

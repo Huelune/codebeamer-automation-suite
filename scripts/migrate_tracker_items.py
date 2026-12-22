@@ -47,6 +47,8 @@ class MigrationError(Exception):
 ACTION_OVERWRITE = "덮어씀"
 ACTION_CREATE = "새로 만듦"
 ACTION_DUPLICATE = "중복"
+ACTION_EXCLUDE = "제외"
+ACTIONS = (ACTION_OVERWRITE, ACTION_CREATE, ACTION_EXCLUDE, ACTION_DUPLICATE)
 
 
 @dataclass(frozen=True)
@@ -220,12 +222,17 @@ def read_export(
     return ExportSheet(headers, summary_col, processor._item_id_column(headers), rows, records, spaces)
 
 
-def plan_output_order(records: pd.DataFrame, actions: dict[int, str]) -> tuple[list[tuple[int, int]], set[int]]:
+def plan_output_order(
+    records: pd.DataFrame, actions: dict[int, str], excluded_b_ids: dict[int, int] | None = None
+) -> tuple[list[tuple[int, int]], set[int], dict[int, int]]:
     """결과 파일의 레코드 순서를 정한다.
 
     새로 만든 부모 아래의 덮어씀 레코드는 업로드가 거부하므로, 그 블록을 맨 아래로 옮긴다.
-    돌려주는 목록은 (row_id, 들여쓰기 감소량)이고, 두 번째 값은 옮긴 블록의 맨 위 row_id 집합이다.
+    제외한 레코드는 빼고 하위만 남긴다. 하위의 새 아이템은 제외한 레코드의 B id(excluded_b_ids)가 있으면 그 B 아이템
+    아래에 만들도록 맨 아래 최상위 블록으로 옮기고, 없으면 남은 가장 가까운 상위로 올린다.
+    돌려주는 값은 (row_id, 들여쓰기 감소량) 목록, 옮긴 덮어씀 블록의 맨 위 row_id 집합, 새 최상위 블록의 부모 B id다.
     """
+    b_id_of = excluded_b_ids or {}
     row_ids = [int(value) for value in records["_row_id"]]
     depth = {row_id: int(value) for row_id, value in zip(row_ids, records["depth"], strict=True)}
     ids = set(row_ids)
@@ -241,25 +248,36 @@ def plan_output_order(records: pd.DataFrame, actions: dict[int, str]) -> tuple[l
     order: list[tuple[int, int]] = []
     deferred: list[int] = []
     moved: set[int] = set()
+    b_parents: dict[int, int] = {}
 
-    def emit(row_id: int, shift: int, under_new: bool) -> None:
-        if actions[row_id] == ACTION_OVERWRITE and under_new:
+    def emit(row_id: int, shift: int, under_new: bool, b_parent: int | None = None) -> None:
+        """b_parent는 바로 위의 제외한 레코드에 대응하는 B id."""
+        action = actions[row_id]
+        if action == ACTION_EXCLUDE:
+            for child in children[row_id]:
+                emit(child, shift + 1, under_new, b_id_of.get(row_id, b_parent))
+            return
+        if action == ACTION_CREATE and b_parent is not None:
+            b_parents[row_id] = b_parent
+            deferred.append(row_id)
+            return
+        if action == ACTION_OVERWRITE and under_new:
+            moved.add(row_id)
             deferred.append(row_id)
             return
         order.append((row_id, shift))
         for child in children[row_id]:
-            emit(child, shift, under_new or actions[row_id] == ACTION_CREATE)
+            emit(child, shift, under_new or action == ACTION_CREATE)
 
     for root in roots:
         emit(root, 0, False)
     while deferred:
-        # 옮긴 블록 안에서 또 나온 덮어씀 레코드는 뒤에 붙는다
+        # 옮긴 블록 안에서 또 나온 옮길 레코드는 뒤에 붙는다
         row_id = deferred.pop(0)
-        moved.add(row_id)
         order.append((row_id, depth[row_id]))
         for child in children[row_id]:
-            emit(child, depth[row_id], False)
-    return order, moved
+            emit(child, depth[row_id], actions[row_id] == ACTION_CREATE)
+    return order, moved, b_parents
 
 
 VALUE_COMPARE_MAX_DISTINCT = 50
@@ -269,6 +287,7 @@ NOTE_MULTI = "여러 값이 값 하나 필드로 감: "
 NOTE_B_CHANGED = "B가 바뀜: 이 결정을 다시 확인해 주세요"
 NOTE_A_DUP = "A 안에 같은 Summary 여러 건"
 NOTE_BY_PARENT = "부모 Summary로 짝지음"
+NOTE_LIFTED = "제외해서 하위의 새 아이템이 위 단계로 올라감"
 MAX_NOTE_IDS = 10
 
 
@@ -331,6 +350,8 @@ class AnalyzeStats:
     space_summaries: int
     b_child_records: int
     parent_paired: int
+    excluded: int
+    lifted: int
 
 
 def b_candidate_headers(b: ExportSheet) -> list[str]:
@@ -459,18 +480,29 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
     prev_values = {(v.a_col, v.a_value): v for v in previous.values}
     prev_matches = {(m.a_row, m.summary): m for m in previous.matches}
 
+    # 제외한 레코드에만 있는 값은 확인할 필요가 없다. 값 비교 제안은 제외에 따라 바뀌지 않게 전체로 센다
+    excluded_rows = {
+        row
+        for start, end, summary in zip(
+            a.records["_start_excel_row"], a.records["_end_excel_row"], a.records[a.summary_col], strict=True
+        )
+        if (old_match := prev_matches.get((int(start), value_key(summary)))) and old_match.action == ACTION_EXCLUDE
+        for row in range(int(start), int(end) + 1)
+    }
+    kept_a_rows = a.rows[~a.rows["_excel_row"].isin(excluded_rows)]
+
     candidates = b_candidate_headers(b)
     fields: list[FieldDecision] = []
     values: list[ValueDecision] = []
     for a_col in (name for name in a.headers if name != a.id_col and name != a.summary_col):
         old = prev_fields.get(a_col)
-        a_keys = Counter(_cell_keys(a.rows, a_col))
+        a_keys = set(_cell_keys(a.rows, a_col))
         suggested_b: str | None = None
         if a_col.casefold() != "parent":
             suggested_b = next((name for name in candidates if name.casefold() == a_col.casefold()), None)
         suggested_compare = (
             suggested_b is not None
-            and len(set(a_keys) | set(_cell_keys(b.rows, suggested_b))) <= VALUE_COMPARE_MAX_DISTINCT
+            and len(a_keys | set(_cell_keys(b.rows, suggested_b))) <= VALUE_COMPARE_MAX_DISTINCT
         )
         if old is not None and (old.b_col, old.compare) != (old.suggested_b_col, old.suggested_compare):
             b_col, compare = old.b_col, old.compare and old.b_col is not None  # 사용자가 고친 결정
@@ -484,7 +516,7 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         )
         fields.append(field)
         if compare and known:
-            for a_value, count in a_keys.items():
+            for a_value, count in Counter(_cell_keys(kept_a_rows, a_col)).items():
                 if a_value in b_keys:
                     continue
                 new_value: str | None = a_value
@@ -522,7 +554,8 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         if prev is not None and (prev.b_id, prev.action) != (prev.suggested_b_id, prev.suggested_action):
             b_id, action = prev.b_id, prev.action  # 사용자가 고친 결정
             # 중복을 정해 둔 뒤 B에 같은 Summary가 생기면 제안은 그대로 중복이므로 후보 id까지 비교한다
-            if (suggested_id, suggested_action, found_text) != (
+            # 제외는 B와 상관없는 결정이라 다시 묻지 않는다
+            if action != ACTION_EXCLUDE and (suggested_id, suggested_action, found_text) != (
                 prev.suggested_b_id,
                 prev.suggested_action,
                 prev.suggested_b_ids,
@@ -545,13 +578,25 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         )
 
     row_ids = [int(value) for value in a.records["_row_id"]]
-    _, moved = plan_output_order(a.records, {row_id: m.action for row_id, m in zip(row_ids, matches, strict=True)})
-    for row_id, match in zip(row_ids, matches, strict=True):
+    match_by_id = dict(zip(row_ids, matches, strict=True))
+    _, moved, _ = plan_output_order(a.records, {row_id: m.action for row_id, m in match_by_id.items()})
+    multi_cols = {row_id: cols for row_id, cols in multi_cols.items() if match_by_id[row_id].action != ACTION_EXCLUDE}
+    # 제외했는데 B id도 없어서, 바로 아래의 새 아이템이 A와 다른 상위로 가는 레코드
+    lifted = {
+        int(parent)
+        for match, parent in zip(matches, a.records["parent_row_id"], strict=True)
+        if match.action == ACTION_CREATE
+        and not pd.isna(parent)
+        and (match_by_id[int(parent)].action, match_by_id[int(parent)].b_id) == (ACTION_EXCLUDE, None)
+    }
+    for row_id, match in match_by_id.items():
         notes = [match.note] if match.note else []
         if row_id in multi_cols:
             notes.append(NOTE_MULTI + ", ".join(multi_cols[row_id]))
         if row_id in moved:
             notes.append(NOTE_MOVED)
+        if row_id in lifted:
+            notes.append(NOTE_LIFTED)
         match.note = " / ".join(notes)
 
     actions = Counter(m.action for m in matches)
@@ -562,7 +607,7 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         create=actions[ACTION_CREATE],
         duplicate=actions[ACTION_DUPLICATE],
         moved=len(moved),
-        no_summary=sum(1 for key in a_keys_per_record if key is None),
+        no_summary=sum(1 for m in matches if m.summary is None and m.action != ACTION_EXCLUDE),
         fields_kept=sum(1 for f in fields if f.b_col is not None),
         fields_dropped=sum(1 for f in fields if f.b_col is None),
         values_to_check=len(values),
@@ -574,6 +619,8 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
         space_summaries=a.space_summaries,
         b_child_records=int(b.records["parent_row_id"].notna().sum()) if "parent_row_id" in b.records else 0,
         parent_paired=parent_paired,
+        excluded=actions[ACTION_EXCLUDE],
+        lifted=len(lifted),
     )
     return Decisions(fields, values, matches), stats
 
@@ -589,6 +636,8 @@ ITEM_B_CHANGED = "B 트래커 변경"
 ITEM_MULTI = "단일 값 필드에 여러 값"
 ITEM_MOVED = "계층 위치 차이"
 ITEM_BY_PARENT = "상위 아이템 기준 대응"
+ITEM_LIFTED = "이관 제외로 계층 변경"
+ITEM_EXCLUDED = "이관 제외"
 VALUE_UNKNOWN = "B에서 쓰지 않는 값"
 VALUE_BLANK = "값 비움"
 VALUE_REPLACED = "값 바꿈"
@@ -612,14 +661,21 @@ REVIEW_KINDS = {
     ),
     ITEM_MULTI: (
         LEVEL_CHECK,
-        "B 트래커의 필드 설정에서 여러 값 허용(Multiple) 여부를 확인합니다. 값 하나만 받는 필드라면 A 아이템의 값을 "
-        "하나로 줄이거나 B 필드가 여러 값을 받도록 바꿔야 업로드 검증을 통과합니다.",
+        "B 트래커의 필드 설정에서 여러 값 허용(Multiple) 여부를 확인합니다. 여러 값을 받는 필드라면 그대로 둡니다. 값 "
+        "하나만 받는 필드라면 첫 번째 값만 이관되고 나머지는 오류 표시 없이 빠지므로, A 내보내기 파일에서 남길 값만 "
+        "두거나 B 필드가 여러 값을 받도록 바꿉니다.",
     ),
     ITEM_MOVED: (
         LEVEL_CHECK,
         "A 트래커와 같은 계층이 필요하면 업로드 후 Codebeamer에서 이 아이템을 새로 생성된 상위 아이템 아래로 옮깁니다.",
     ),
     ITEM_BY_PARENT: (LEVEL_INFO, "일부를 골라 대응이 맞는지 확인합니다."),
+    ITEM_LIFTED: (
+        LEVEL_CHECK,
+        "하위 아이템이 들어갈 기존 B 아이템이 있으면 그 ID를 정해 그 아래에 생성하게 합니다. A 트래커와 같은 계층이 "
+        "필요하면 이 아이템도 이관합니다.",
+    ),
+    ITEM_EXCLUDED: (LEVEL_INFO, "이관 대상이 아닌지 확인합니다."),
     VALUE_UNKNOWN: (
         LEVEL_CHECK,
         "B 필드의 옵션 목록을 확인합니다. 같은 이름의 옵션이 있으면 그대로 두고, 이름이 다르면 B 옵션 이름으로 "
@@ -706,14 +762,31 @@ def review(a: ExportSheet, b: ExportSheet, decisions: Decisions) -> tuple[list[I
     field_of = {f.a_col: f for f in decisions.fields}
     multi = multi_value_columns(a, b, decisions.fields)
     items: list[ItemReview] = []
-    labels: list[str] = []  # 값 시트에 적을 A 아이템 ID. ID가 없으면 A 파일 행
+    # 값 시트에 적을 A 아이템 ID. ID가 없으면 A 파일 행, 이관에서 제외했으면 None
+    labels: list[str | None] = []
     for (_, record), chain, m in zip(a.records.iterrows(), ancestor_keys(a), decisions.matches, strict=True):
         a_id = _record_id(a, record)
-        labels.append(str(a_id) if a_id is not None else f"{m.a_row}행")
+        excluded = m.action == ACTION_EXCLUDE
+        labels.append(None if excluded else str(a_id) if a_id is not None else f"{m.a_row}행")
         found = b_ids.get(m.summary, []) if m.summary is not None else []
         same = f"Summary가 같은 아이템이 A 트래커에 {a_counts[m.summary]}개, B 트래커에 {len(found)}개 있습니다. "
         path = " > ".join(key or "(Summary 없음)" for key in reversed(chain)) or "(최상위)"
         rows: list[tuple[str, str, str]] = []  # (구분, 상세 설명, 관련 B 아이템 ID)
+        if excluded:
+            text = "이 아이템은 이관하지 않습니다. "
+            if NOTE_LIFTED in m.note:
+                text += (
+                    "대응하는 B 아이템을 정하지 않아, 이 아이템 아래에 새로 생성하는 하위 아이템은 이관하는 가장 "
+                    "가까운 상위 아이템 아래(없으면 최상위)에 생성되고 A 트래커와 계층이 달라집니다."
+                )
+            elif m.b_id is not None:
+                text += (
+                    f"기존 B 아이템(ID {m.b_id})은 업데이트하지 않으며, 이 아이템 아래에 새로 생성하는 하위 아이템은 "
+                    "그 B 아이템 아래에 생성됩니다."
+                )
+            kind = ITEM_LIFTED if NOTE_LIFTED in m.note else ITEM_EXCLUDED
+            items.append(ItemReview(a_id, m.a_row, m.summary, path, kind, text.strip(), str(m.b_id or "")))
+            continue
         if m.summary is None:
             rows.append((ITEM_NO_SUMMARY, "Summary가 비어 있어 B 트래커의 아이템과 대응시킬 수 없습니다.", ""))
         if m.action == ACTION_DUPLICATE:
@@ -745,7 +818,7 @@ def review(a: ExportSheet, b: ExportSheet, decisions: Decisions) -> tuple[list[I
         return [
             label
             for label, value in zip(labels, a.records[a_col], strict=True)
-            if (keys := _record_keys(value)) and (key is None or key in keys)
+            if label is not None and (keys := _record_keys(value)) and (key is None or key in keys)
         ]
 
     def value_row(kind: str, a_col: str, a_value: str | None, new_value: str | None) -> ValueReview:
@@ -890,7 +963,7 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
     for col in "FG":
         matches_ws.column_dimensions[col].hidden = True
     action_list = DataValidation(
-        type="list", formula1=f'"{ACTION_OVERWRITE},{ACTION_CREATE},{ACTION_DUPLICATE}"', showErrorMessage=True
+        type="list", formula1=f'"{",".join(ACTIONS)}"', showErrorMessage=True
     )
     action_list.add(f"D2:D{max(len(decisions.matches) + 1, 2)}")
     matches_ws.add_data_validation(action_list)
@@ -940,6 +1013,7 @@ REVIEW_OVERVIEW = [
     "생성합니다.",
     "- Summary가 같은 아이템이 여럿이면 상위 아이템(Parent)의 Summary를 위로 차례로 비교해 대응 아이템을 정합니다.",
     "- 새로 생성하는 아이템은 A 트래커의 상위·하위 계층을 따릅니다.",
+    "- 이관에서 제외한 아이템은 그 아이템만 건너뛰고 하위 아이템은 이관합니다.",
     "- 대응하는 B 필드를 정하지 않은 A 필드는 이관하지 않습니다.",
     "",
     "조치 필요도",
@@ -1074,10 +1148,10 @@ FIELD_DUP_B = "필드: 두 A 열이 같은 B 열을 가리킴"
 FIELD_STALE = "필드: 값 비교 뒤 B 열이 바뀜 -> analyze를 다시 돌려 주세요"
 FIELD_A_CHANGED = "필드: A 파일 열과 맞지 않음 -> analyze를 다시 돌려 주세요"
 MATCH_STALE = "매칭: A 파일 레코드와 맞지 않음 -> analyze를 다시 돌려 주세요"
-MATCH_DUP = "매칭: 중복이 남음 -> B id와 덮어씀, 또는 새로 만듦으로 바꿔 주세요"
-MATCH_NO_ID = "매칭: 덮어씀인데 B id가 비었거나 B 파일에 없음"
+MATCH_DUP = "매칭: 중복이 남음 -> B id와 덮어씀, 새로 만듦, 제외 중 하나로 바꿔 주세요"
+MATCH_NO_ID = "매칭: B id가 B 파일에 없음, 또는 덮어씀인데 비었음"
 MATCH_SAME_ID = "매칭: 같은 B id를 두 레코드가 씀"
-MATCH_BAD_ACTION = "매칭: 처리 칸이 덮어씀·새로 만듦·중복이 아님"
+MATCH_BAD_ACTION = "매칭: 처리 칸이 덮어씀·새로 만듦·제외·중복이 아님"
 MATCH_NO_SUMMARY = "매칭: Summary 없는 레코드 -> A에서 채운 뒤 analyze를 다시 돌려 주세요"
 
 
@@ -1116,13 +1190,15 @@ def check_decisions(decisions: Decisions, a: ExportSheet, b: ExportSheet) -> lis
     used = Counter(m.b_id for m in decisions.matches if m.action == ACTION_OVERWRITE and m.b_id is not None)
     for index, match in enumerate(decisions.matches):
         row = index + 2
-        if match.action not in (ACTION_OVERWRITE, ACTION_CREATE, ACTION_DUPLICATE):
+        if match.action not in ACTIONS:
             problems.append(Problem(MATCH_BAD_ACTION, SHEET_MATCHES, row))
         if match.action == ACTION_DUPLICATE:
             problems.append(Problem(MATCH_DUP, SHEET_MATCHES, row))
-        if match.action == ACTION_OVERWRITE and (match.b_id is None or match.b_id not in b_ids):
+        # 제외의 B id는 하위의 새 아이템을 넣을 자리다. 비워 둘 수 있다
+        unknown_id = match.b_id not in b_ids and (match.b_id is not None or match.action == ACTION_OVERWRITE)
+        if match.action in (ACTION_OVERWRITE, ACTION_EXCLUDE) and unknown_id:
             problems.append(Problem(MATCH_NO_ID, SHEET_MATCHES, row))
-        if match.summary is None:
+        if match.summary is None and match.action != ACTION_EXCLUDE:
             problems.append(Problem(MATCH_NO_SUMMARY, SHEET_MATCHES, row))
         if match.action == ACTION_OVERWRITE and match.b_id is not None and used[match.b_id] >= 2:
             problems.append(Problem(MATCH_SAME_ID, SHEET_MATCHES, row))
@@ -1133,6 +1209,7 @@ def check_decisions(decisions: Decisions, a: ExportSheet, b: ExportSheet) -> lis
 class ConvertStats:
     overwrite: int
     create: int
+    excluded: int
     moved: int
     columns_kept: int
     columns_dropped: int
@@ -1160,9 +1237,14 @@ def write_upload_file(
     match_by_id = {row_id: match_of[start] for row_id, start in zip(row_ids, start_rows, strict=True)}
     span = {row_id: (start, end) for row_id, start, end in zip(row_ids, start_rows, end_rows, strict=True)}
     kept_rows = {int(value) for value in a.rows["_excel_row"]}
-    order, moved = plan_output_order(a.records, {row_id: m.action for row_id, m in match_by_id.items()})
+    excluded_b_ids = {
+        row_id: m.b_id for row_id, m in match_by_id.items() if m.action == ACTION_EXCLUDE and m.b_id is not None
+    }
+    order, moved, b_parents = plan_output_order(
+        a.records, {row_id: m.action for row_id, m in match_by_id.items()}, excluded_b_ids
+    )
 
-    # 출력 열: (A 열 번호 또는 None=끼워 넣은 id, 출력 헤더, 값 비교 여부). A 열 번호는 헤더 순서 + 1이다.
+    # 출력 열: (A 열 번호 또는 None=끼워 넣은 id·parent, 출력 헤더, 값 비교 여부). A 열 번호는 헤더 순서 + 1이다.
     columns: list[tuple[int | None, str, str | None]] = []
     if a.id_col is None:
         columns.append((None, "id", None))
@@ -1173,6 +1255,9 @@ def write_upload_file(
             columns.append((index, b.summary_col, None))
         elif (field := field_of[name]).b_col is not None:
             columns.append((index, field.b_col, name if field.compare else None))
+    parent_out_col = len(columns) + 1 if b_parents else None
+    if b_parents:  # 업로드가 새 최상위 행의 부모 아이템 id로 읽는 열
+        columns.append((None, "parent", None))
     summary_index = a.headers.index(a.summary_col) + 1
     id_index = a.headers.index(a.id_col) + 1 if a.id_col is not None else None
     others = [name for name in a.headers if name != a.id_col and name != a.summary_col]
@@ -1215,7 +1300,9 @@ def write_upload_file(
                 for out_col, (a_col, _, compared) in enumerate(columns, start=1):
                     origin = source_ws.cell(row=excel_row, column=a_col) if a_col is not None else None
                     value = origin.value if origin is not None else None
-                    if a_col == id_index or a_col is None:
+                    if out_col == parent_out_col:
+                        value = b_parents.get(row_id) if first else None
+                    elif a_col == id_index or a_col is None:
                         value = match.b_id if first and match.action == ACTION_OVERWRITE else None
                     elif compared is not None and (key := value_key(value)) and (compared, key) in new_values:
                         new_value = new_values[(compared, key)]
@@ -1239,6 +1326,7 @@ def write_upload_file(
     return ConvertStats(
         overwrite=actions[ACTION_OVERWRITE],
         create=actions[ACTION_CREATE],
+        excluded=actions[ACTION_EXCLUDE],
         moved=len(moved),
         columns_kept=kept,
         columns_dropped=len(others) - kept,
@@ -1303,7 +1391,9 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
     details = [f"부모로 짝지음 {s.parent_paired}"] if s.parent_paired else []
     details += [f"위치 유지로 옮김 {s.moved}"] if s.moved else []
     detail = f" (그중 {', '.join(details)})" if details else ""
-    print(f"  매칭: 덮어씀 {s.overwrite}{detail}, 새로 만듦 {s.create}, 중복 {s.duplicate}")
+    lifted = f" (그중 하위가 위 단계로 올라감 {s.lifted})" if s.lifted else ""
+    excluded = f", 제외 {s.excluded}{lifted}" if s.excluded else ""
+    print(f"  매칭: 덮어씀 {s.overwrite}{detail}, 새로 만듦 {s.create}, 중복 {s.duplicate}{excluded}")
     print(f"  필드: 옮김 {s.fields_kept}, 버림 {s.fields_dropped}")
     print(f"  값: 확인할 값 {s.values_to_check}개 (열 {s.value_columns}개)")
     if s.no_summary:
@@ -1347,7 +1437,8 @@ def run_convert(
         print("결정표를 고친 뒤 convert를 다시 돌려 주세요.")
         return 1
     s = write_upload_file(a_source, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=header_row)
-    print(f"[변환] 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}")
+    excluded = f", 제외 {s.excluded}" if s.excluded else ""
+    print(f"[변환] 덮어씀 {s.overwrite}{moved_text(s.moved)}, 새로 만듦 {s.create}{excluded}")
     print(
         f"  열: 옮김 {s.columns_kept}, 버림 {s.columns_dropped} / "
         f"값: 바꾼 칸 {s.replaced_cells}, 비운 칸 {s.blanked_cells}"
