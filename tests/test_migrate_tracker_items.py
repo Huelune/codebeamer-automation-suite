@@ -472,6 +472,7 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIn("A 트래커에 2개, B 트래커에 2개", items[0].detail)
         self.assertEqual((items[2].path, items[2].b_ids), ("P", "102"))
         self.assertIn("'secret_s' 필드에 값이 2개", items[3].detail)
+        self.assertIn("첫 번째 값만 이관되고 나머지는 오류 표시 없이 빠지므로", items[3].todo)
         self.assertEqual(values, [])
 
     def test_review_marks_parent_pairs_and_changed_b(self) -> None:
