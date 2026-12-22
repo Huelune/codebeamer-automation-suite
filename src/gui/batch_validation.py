@@ -382,7 +382,7 @@ class BatchValidationService:
         wizard.state.project_id = base_wizard.state.project_id
         wizard.state.tracker_id = base_wizard.state.tracker_id
         wizard.state.upload_mode = normalize_gui_upload_mode(mapping_context.upload_mode)
-        wizard.state.clear_blank_on_update = bool(mapping_context.clear_blank_on_update)
+        wizard.state.clear_blank_columns = list(mapping_context.clear_blank_columns)
         wizard.state.schema = base_wizard.state.schema
         wizard.state.schema_df = mapping_context.schema_df
         wizard.state.user_lookup_cache = dict(base_wizard.state.user_lookup_cache)
@@ -741,7 +741,7 @@ class BatchValidationService:
         representative_raw_df = self._raw_df_for_file(mapping_context, representative_file_path)
         wizard.load_raw_dataframe(representative_raw_df.copy(), list_cols=list_cols)
         wizard.state.upload_mode = normalize_gui_upload_mode(mapping_context.upload_mode)
-        wizard.state.clear_blank_on_update = bool(mapping_context.clear_blank_on_update)
+        wizard.state.clear_blank_columns = list(mapping_context.clear_blank_columns)
         normalized_default_values = {
             str(field_name).strip(): str(raw_value).strip()
             for field_name, raw_value in (selected_default_values or {}).items()
@@ -952,7 +952,7 @@ class BatchValidationService:
             mapping_context,
             list_cols=list_cols,
         )
-        if mapping_context.clear_blank_on_update and gui_upload_mode_supports_update(mapping_context.upload_mode):
+        if mapping_context.clear_blank_columns and gui_upload_mode_supports_update(mapping_context.upload_mode):
             # 수정 대상 아이템을 조회하지 않으므로, 서버에 실제로 값이 있는지와 상관없이 지울 칸 수다.
             blank_clear_cells = 0
             if not payload_df.empty:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from PySide6.QtWidgets import QWidget as QtWidget
@@ -14,6 +15,7 @@ from src.upload_policy import normalize_all_or_none_operation_scope
 from src.upload_policy import normalize_operation_scope
 from src.upload_policy import normalize_upload_mode as normalize_gui_upload_mode
 from src.upload_policy import upload_mode_supports_update
+from src.wizard_item_builder import WizardItemBuilderService
 
 from .error_reporting import safe_exception_message
 from .page_common import PRIMARY_TABLE_MIN_HEIGHT
@@ -27,6 +29,33 @@ from .page_common import _configure_page_layout
 from .page_common import _configure_table_columns
 from .page_common import _require_qt
 from .page_common import _tracker_item_sample_values
+
+
+# 매핑 표의 열
+(
+    _COL_CREATE,
+    _COL_UPDATE,
+    _COL_CLEAR_BLANK,
+    _COL_EXCEL,
+    _COL_FIELD,
+    _COL_TYPE,
+    _COL_MULTIPLE,
+    _COL_SUPPORTED,
+) = range(8)
+_MAPPING_COLUMN_WIDTHS = [70, 70, 120, 220, 220, 170, 90, 90]
+
+_CLEAR_BLANK_TOOLTIP = (
+    "기존 아이템을 덮어쓸 때 이 열이 비어 있으면 기존 값을 지웁니다. 끄면 기존 값을 그대로 둡니다.\n"
+    "공통 기본값이 있으면 지우지 않고 기본값을 넣습니다. 새로 만드는 행은 영향이 없습니다.\n"
+    "표 필드는 연결한 열을 모두 고르고 그 열이 모두 비어 있을 때만 표를 비웁니다."
+)
+_CLEAR_BLANK_REFUSALS = {
+    "fixed": "이 필드는 업로드로 지울 수 없습니다.",
+    "status": "상태 필드는 지울 수 없습니다. 비어 있으면 기존 값을 그대로 둡니다.",
+    "mandatory": "필수 필드는 지울 수 없습니다. 비어 있으면 기존 값을 그대로 둡니다.",
+    "unsupported": "지원하지 않는 필드라 지울 수 없습니다.",
+    "unsupported_type": "이 형식의 필드는 지우기를 지원하지 않습니다. 비어 있으면 기존 값을 그대로 둡니다.",
+}
 
 
 def _initialize_mapping_page(page, on_validate_requested, on_error=None):
@@ -58,11 +87,14 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
     mapping_tab = QWidget()
     mapping_tab_layout = QVBoxLayout(mapping_tab)
     _configure_inline_layout(mapping_tab_layout)
-    table = QTableWidget(0, 7)
-    table.setHorizontalHeaderLabels(["생성", "수정", "Excel 컬럼", "Codebeamer 필드", "타입", "다중값", "지원 여부"])
+    table = QTableWidget(0, len(_MAPPING_COLUMN_WIDTHS))
+    table.setHorizontalHeaderLabels(
+        ["생성", "수정", "빈칸이면 지우기", "Excel 컬럼", "Codebeamer 필드", "타입", "다중값", "지원 여부"]
+    )
+    table.horizontalHeaderItem(_COL_CLEAR_BLANK).setToolTip(_CLEAR_BLANK_TOOLTIP)
     table.setAlternatingRowColors(True)
     _configure_data_table(table, minimum_height=PRIMARY_TABLE_MIN_HEIGHT)
-    _configure_table_columns(table, [70, 70, 220, 220, 170, 90, 90])
+    _configure_table_columns(table, _MAPPING_COLUMN_WIDTHS)
     page.mapping_table = table
     mapping_tab_layout.addWidget(table, 1)
     mapping_tabs.addTab(mapping_tab, "컬럼 매핑")
@@ -129,17 +161,14 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
     validate_button.setObjectName("primary_button")
     next_button.setObjectName("primary_button")
     next_button.setEnabled(False)
-    # 업로드 옵션은 세로 공간을 쓰지 않도록 버튼 줄에 둔다. 수정이 없는 생성 모드에서는 숨긴다.
-    clear_blank_checkbox = QCheckBox("덮어쓸 때 빈칸이면 기존 값 지우기")
-    clear_blank_checkbox.setToolTip(
-        "수정하는 행에서, 수정 체크한 열이 비어 있으면 기존 값을 지웁니다(수정 범위 기본값이 있으면 기본값).\n"
-        "필수 필드와 상태 필드는 지우지 않고 검증에서 막습니다. 새로 만드는 행은 영향이 없습니다."
-    )
-    clear_blank_checkbox.setVisible(False)
-    page.clear_blank_checkbox = clear_blank_checkbox
+    # 세로 공간을 쓰지 않도록 버튼 줄에 둔다. 수정이 없는 생성 모드에서는 표의 열과 함께 숨긴다.
+    clear_blank_all_checkbox = QCheckBox("빈칸이면 지우기 모두 선택")
+    clear_blank_all_checkbox.setToolTip(_CLEAR_BLANK_TOOLTIP)
+    clear_blank_all_checkbox.setVisible(False)
+    page.clear_blank_all_checkbox = clear_blank_all_checkbox
     buttons.addWidget(previous_button)
     buttons.addWidget(validate_button)
-    buttons.addWidget(clear_blank_checkbox)
+    buttons.addWidget(clear_blank_all_checkbox)
     buttons.addStretch(1)
     buttons.addWidget(next_button)
     layout.addLayout(buttons)
@@ -285,9 +314,9 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
         }
 
     def _mapping_row_active(row_index: int) -> bool:
-        create_widget = table.cellWidget(row_index, 0)
-        update_widget = table.cellWidget(row_index, 1)
-        combo = table.cellWidget(row_index, 3)
+        create_widget = table.cellWidget(row_index, _COL_CREATE)
+        update_widget = table.cellWidget(row_index, _COL_UPDATE)
+        combo = table.cellWidget(row_index, _COL_FIELD)
         if create_widget is None or update_widget is None or combo is None:
             return False
         if not (bool(create_widget.isChecked()) or bool(update_widget.isChecked())):
@@ -306,13 +335,13 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
                 Qt.ItemDataRole.BackgroundRole,
                 colors["row_background"] if is_active else None,
             )
-        column_item = table.item(row_index, 2)
+        column_item = table.item(row_index, _COL_EXCEL)
         if column_item is not None:
             font = column_item.font()
             font.setBold(is_active)
             column_item.setFont(font)
 
-        combo = table.cellWidget(row_index, 3)
+        combo = table.cellWidget(row_index, _COL_FIELD)
         if combo is not None:
             if is_active:
                 combo.setStyleSheet(
@@ -328,7 +357,41 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
     def _refresh_mapping_row(row_index: int) -> None:
         """`refresh_mapping_row` 표시를 새로 고친다."""
         _apply_mapping_row_highlight(row_index)
+        _refresh_clear_blank_cell(row_index)
+        _sync_clear_blank_all()
         _populate_tracker_item_table(get_selected_mapping(), get_selected_tracker_item_settings())
+        _mark_dirty()
+
+    def _refresh_clear_blank_cell(row_index: int) -> None:
+        """수정하지 않는 열과 지울 수 없는 필드에서는 '빈칸이면 지우기'를 고를 수 없게 한다."""
+        clear_widget = table.cellWidget(row_index, _COL_CLEAR_BLANK)
+        schema_field = table.cellWidget(row_index, _COL_FIELD).currentText().strip()
+        schema_row = page._schema_rows_by_name.get(schema_field)
+        if schema_row is None:
+            clear_widget.setEnabled(False)
+            clear_widget.setToolTip("먼저 Codebeamer 필드를 고르세요.")
+            return
+        refusal = WizardItemBuilderService.blank_clear_refusal(schema_row, schema_field)
+        if refusal is not None:
+            clear_widget.setChecked(False)
+        clear_widget.setEnabled(refusal is None and table.cellWidget(row_index, _COL_UPDATE).isChecked())
+        clear_widget.setToolTip(_CLEAR_BLANK_TOOLTIP if refusal is None else _CLEAR_BLANK_REFUSALS[refusal])
+
+    def _selectable_clear_widgets() -> list[Any]:
+        widgets = [table.cellWidget(row_index, _COL_CLEAR_BLANK) for row_index in range(table.rowCount())]
+        return [widget for widget in widgets if widget is not None and widget.isEnabled()]
+
+    def _sync_clear_blank_all() -> None:
+        widgets = _selectable_clear_widgets()
+        clear_blank_all_checkbox.setEnabled(bool(widgets))
+        clear_blank_all_checkbox.setChecked(bool(widgets) and all(widget.isChecked() for widget in widgets))
+
+    def _select_all_clear_blank(checked: bool) -> None:
+        for widget in _selectable_clear_widgets():
+            widget.setChecked(checked)
+
+    def _on_clear_blank_toggled(_checked: bool) -> None:
+        _sync_clear_blank_all()
         _mark_dirty()
 
     def _normalize_default_value_scope(raw_scope: Any, *, upload_mode: str) -> OperationScope:
@@ -362,7 +425,7 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
         selected_tracker_item_settings: dict[str, dict[str, object]],
         upload_preview_df=None,
         *,
-        clear_blank_on_update: bool = False,
+        clear_blank_columns: Collection[str] = (),
     ) -> None:
         """`load_context` 데이터를 불러온다."""
         page._mapping_validated = False
@@ -370,8 +433,9 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
         page._upload_preview_df = upload_preview_df
         normalized_upload_mode = normalize_gui_upload_mode(upload_mode)
         page._mapping_upload_mode = normalized_upload_mode
-        clear_blank_checkbox.setVisible(upload_mode_supports_update(normalized_upload_mode))
-        clear_blank_checkbox.setChecked(bool(clear_blank_on_update))
+        supports_update = upload_mode_supports_update(normalized_upload_mode)
+        table.setColumnHidden(_COL_CLEAR_BLANK, not supports_update)
+        clear_blank_all_checkbox.setVisible(supports_update)
         page._schema_rows_by_name = {
             str(row["field_name"]): row
             for _, row in schema_df.iterrows()
@@ -398,35 +462,44 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
                 update_widget,
                 upload_mode=normalized_upload_mode,
             )
-            table.setCellWidget(row_index, 0, create_widget)
-            table.setCellWidget(row_index, 1, update_widget)
-            table.setItem(row_index, 2, QTableWidgetItem(column_name))
+            table.setCellWidget(row_index, _COL_CREATE, create_widget)
+            table.setCellWidget(row_index, _COL_UPDATE, update_widget)
+            clear_widget = QCheckBox()
+            clear_widget.setChecked(column_name in clear_blank_columns)
+            table.setCellWidget(row_index, _COL_CLEAR_BLANK, clear_widget)
+            table.setItem(row_index, _COL_EXCEL, QTableWidgetItem(column_name))
 
             combo = QComboBox()
             combo.addItem("")
             combo.addItems(schema_field_names)
             if column_name in selected_mapping and combo.findText(selected_mapping[column_name]) >= 0:
                 combo.setCurrentText(selected_mapping[column_name])
-            table.setCellWidget(row_index, 3, combo)
+            table.setCellWidget(row_index, _COL_FIELD, combo)
 
             schema_field = selected_mapping.get(column_name)
             schema_row = page._schema_rows_by_name.get(schema_field, {})
-            table.setItem(row_index, 4, QTableWidgetItem(str(schema_row.get("field_type") or "")))
-            table.setItem(row_index, 5, QTableWidgetItem(str(bool(schema_row.get("multiple_values", False)))))
-            table.setItem(row_index, 6, QTableWidgetItem("yes" if schema_row.get("is_supported", True) else "no"))
+            table.setItem(row_index, _COL_TYPE, QTableWidgetItem(str(schema_row.get("field_type") or "")))
+            multiple_text = str(bool(schema_row.get("multiple_values", False)))
+            table.setItem(row_index, _COL_MULTIPLE, QTableWidgetItem(multiple_text))
+            supported_text = "yes" if schema_row.get("is_supported", True) else "no"
+            table.setItem(row_index, _COL_SUPPORTED, QTableWidgetItem(supported_text))
 
             def _on_combo_changed(_text, row=row_index):
-                selected_name = table.cellWidget(row, 3).currentText().strip()
+                selected_name = table.cellWidget(row, _COL_FIELD).currentText().strip()
                 schema = page._schema_rows_by_name.get(selected_name, {})
-                table.setItem(row, 4, QTableWidgetItem(str(schema.get("field_type") or "")))
-                table.setItem(row, 5, QTableWidgetItem(str(bool(schema.get("multiple_values", False)))))
-                table.setItem(row, 6, QTableWidgetItem("yes" if schema.get("is_supported", True) else "no"))
+                table.setItem(row, _COL_TYPE, QTableWidgetItem(str(schema.get("field_type") or "")))
+                table.setItem(row, _COL_MULTIPLE, QTableWidgetItem(str(bool(schema.get("multiple_values", False)))))
+                supported_text = "yes" if schema.get("is_supported", True) else "no"
+                table.setItem(row, _COL_SUPPORTED, QTableWidgetItem(supported_text))
                 _refresh_mapping_row(row)
 
             combo.currentTextChanged.connect(_on_combo_changed)
             create_widget.toggled.connect(lambda _checked, row=row_index: _refresh_mapping_row(row))
             update_widget.toggled.connect(lambda _checked, row=row_index: _refresh_mapping_row(row))
+            _refresh_clear_blank_cell(row_index)
+            clear_widget.toggled.connect(_on_clear_blank_toggled)
             _apply_mapping_row_highlight(row_index)
+        _sync_clear_blank_all()
 
         default_table.setRowCount(len(default_value_candidates))
         for row_index, candidate in enumerate(default_value_candidates):
@@ -458,7 +531,7 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
             )
             create_widget.toggled.connect(lambda _checked: _mark_dirty())
 
-        _configure_table_columns(table, [70, 70, 220, 220, 170, 90, 90])
+        _configure_table_columns(table, _MAPPING_COLUMN_WIDTHS)
         _configure_table_columns(default_table, [70, 220, 170, 240, 90])
         _populate_tracker_item_table(get_selected_mapping(), selected_tracker_item_settings)
         info_label.setText(
@@ -477,9 +550,9 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
         """`get_selected_mapping` 값을 반환한다."""
         mapping: dict[str, str] = {}
         for row_index in range(table.rowCount()):
-            create_widget = table.cellWidget(row_index, 0)
-            update_widget = table.cellWidget(row_index, 1)
-            combo = table.cellWidget(row_index, 3)
+            create_widget = table.cellWidget(row_index, _COL_CREATE)
+            update_widget = table.cellWidget(row_index, _COL_UPDATE)
+            combo = table.cellWidget(row_index, _COL_FIELD)
             if create_widget is None or update_widget is None or combo is None:
                 continue
             if not (bool(create_widget.isChecked()) or bool(update_widget.isChecked())):
@@ -487,7 +560,7 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
             schema_field = combo.currentText().strip()
             if not schema_field:
                 continue
-            column_name_item = table.item(row_index, 2)
+            column_name_item = table.item(row_index, _COL_EXCEL)
             if column_name_item is None:
                 continue
             mapping[column_name_item.text()] = schema_field
@@ -497,10 +570,10 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
         """`get_selected_mapping_modes` 값을 반환한다."""
         mapping_modes: dict[str, OperationScope] = {}
         for row_index in range(table.rowCount()):
-            create_widget = table.cellWidget(row_index, 0)
-            update_widget = table.cellWidget(row_index, 1)
-            column_name_item = table.item(row_index, 2)
-            combo = table.cellWidget(row_index, 3)
+            create_widget = table.cellWidget(row_index, _COL_CREATE)
+            update_widget = table.cellWidget(row_index, _COL_UPDATE)
+            column_name_item = table.item(row_index, _COL_EXCEL)
+            combo = table.cellWidget(row_index, _COL_FIELD)
             if (
                 create_widget is None
                 or update_widget is None
@@ -555,11 +628,15 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
             }
         return default_value_modes
 
-    def get_clear_blank_on_update() -> bool | None:
-        """'덮어쓸 때 빈칸이면 기존 값 지우기' 옵션. 매핑 화면을 아직 불러오지 않았으면 None."""
+    def get_clear_blank_columns() -> list[str] | None:
+        """'빈칸이면 지우기'를 고른 Excel 열. 매핑 화면을 아직 불러오지 않았으면 None."""
         if not hasattr(page, "_mapping_upload_mode"):
             return None
-        return bool(clear_blank_checkbox.isChecked())
+        return [
+            table.item(row_index, _COL_EXCEL).text()
+            for row_index in range(table.rowCount())
+            if (widget := table.cellWidget(row_index, _COL_CLEAR_BLANK)).isEnabled() and widget.isChecked()
+        ]
 
     def get_selected_tracker_item_settings() -> dict[str, dict[str, object]]:
         """`get_selected_tracker_item_settings` 값을 반환한다."""
@@ -609,7 +686,7 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
 
     previous_button.clicked.connect(lambda: page.request_previous())
     validate_button.clicked.connect(_validate)
-    clear_blank_checkbox.toggled.connect(lambda _checked: _mark_dirty())
+    clear_blank_all_checkbox.clicked.connect(_select_all_clear_blank)
     next_button.clicked.connect(lambda: page.request_next())
 
     page.load_context = load_context
@@ -618,7 +695,7 @@ def _initialize_mapping_page(page, on_validate_requested, on_error=None):
     page.get_selected_default_values = get_selected_default_values
     page.get_selected_default_value_modes = get_selected_default_value_modes
     page.get_selected_tracker_item_settings = get_selected_tracker_item_settings
-    page.get_clear_blank_on_update = get_clear_blank_on_update
+    page.get_clear_blank_columns = get_clear_blank_columns
     return page
 
 

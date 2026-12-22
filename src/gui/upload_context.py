@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 
 import pandas as pd
@@ -56,8 +57,8 @@ class MappingContext:
     root_item_config: dict[str, Any]
     existing_item_cache: dict[int, dict[str, Any]]
     batch_duplicate_update_item_ids: set[int]
-    # 업로드 옵션 '덮어쓸 때 빈칸이면 기존 값 지우기'
-    clear_blank_on_update: bool = False
+    # 매핑 화면에서 '빈칸이면 지우기'를 고른 Excel 열
+    clear_blank_columns: list[str] = field(default_factory=list)
 
 
 @dataclass

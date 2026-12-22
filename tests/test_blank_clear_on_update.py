@@ -1,4 +1,4 @@
-"""'덮어쓸 때 빈칸이면 기존 값 지우기' 업로드 옵션."""
+"""매핑 화면에서 '빈칸이면 지우기'를 고른 열만 수정 행의 빈칸으로 기존 값을 지운다."""
 
 from __future__ import annotations
 
@@ -124,7 +124,7 @@ def _wizard(
     mapping: dict[str, str],
     *,
     upload_mode: str = "update",
-    clear_blank: bool = True,
+    clear_blank_columns: list[str] | None = None,  # None이면 매핑한 열 모두
     mapping_modes: dict[str, Any] | None = None,
     default_values: dict[str, str] | None = None,
 ) -> CodebeamerUploadWizard:
@@ -136,7 +136,7 @@ def _wizard(
     wizard.select_project(1)
     wizard.select_tracker(2)
     wizard.state.upload_mode = upload_mode
-    wizard.state.clear_blank_on_update = clear_blank
+    wizard.state.clear_blank_columns = list(mapping) if clear_blank_columns is None else clear_blank_columns
     raw_df = pd.DataFrame(
         [{"_excel_row": index + 2, "_summary_indent": 0, **row} for index, row in enumerate(rows)],
         dtype=object,
@@ -190,13 +190,31 @@ class BlankClearOnUpdateTest(unittest.TestCase):
         # 기존 비고는 같은 fieldId 로 한 번만 남는다.
         self.assertEqual([field["fieldId"] for field in payload["customFields"]].count(10), 1)
 
-    def test_option_off_keeps_existing_values(self) -> None:
+    def test_only_chosen_columns_are_cleared(self) -> None:
         client = RecordingClient()
         wizard = _wizard(
             client,
             [_blank_row(101, "REQ-101")],
             {"요약": "Summary", **CLEARABLE_MAPPING},
-            clear_blank=False,
+            clear_blank_columns=["비고", "개수", "Steps.Action"],
+        )
+
+        wizard.update_items(dry_run=False)
+
+        payload = client.update_item_calls[0][1]
+        self.assertEqual(payload["description"], "기존 설명")  # 고르지 않은 열은 비어 있어도 그대로다
+        # 표는 연결한 열을 모두 골라야 비운다
+        self.assertEqual({field["fieldId"] for field in payload["customFields"]}, {10, 12})
+        self.assertEqual(_custom_field(payload, 10)["value"], "")  # type: ignore[index]
+        self.assertEqual(wizard.state.payload_df["_blank_clear_count"].tolist(), [2])
+
+    def test_no_chosen_column_keeps_existing_values(self) -> None:
+        client = RecordingClient()
+        wizard = _wizard(
+            client,
+            [_blank_row(101, "REQ-101")],
+            {"요약": "Summary", **CLEARABLE_MAPPING},
+            clear_blank_columns=[],
         )
 
         wizard.update_items(dry_run=False)
@@ -267,7 +285,7 @@ class BlankClearOnUpdateTest(unittest.TestCase):
                 payload_df = _wizard(RecordingClient(), [row], mapping).build_payloads(
                     force=True, fetch_existing_items=False
                 )
-                off_df = _wizard(RecordingClient(), [row], mapping, clear_blank=False).build_payloads(
+                off_df = _wizard(RecordingClient(), [row], mapping, clear_blank_columns=[]).build_payloads(
                     force=True, fetch_existing_items=False
                 )
 

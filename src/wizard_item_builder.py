@@ -924,17 +924,18 @@ class WizardItemBuilderService:
         return item
 
     def _blank_clear_values(self, row: pd.Series, row_id: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """'덮어쓸 때 빈칸이면 기존 값 지우기'가 켜졌을 때 수정 행에서 지울 값을 만든다.
+        """'빈칸이면 지우기'를 고른 열에서, 수정 행이 비어 있어 지울 값을 만든다.
 
-        대상은 수정 범위로 매핑한 열의 필드 중 행 값도, 수정 범위 기본값도 없는 필드다. 이름(Summary)은
-        대상이 아니다. TableField는 매핑한 표 열이 모두 비면 빈 표로 바꾼다. 빈 값 모양은 작업공간 일괄 수정의
-        값 비우기와 같다. 필수·상태 필드와 비우는 모양을 모르는 형식은 지우지 않고 오류로 막는다.
+        대상은 고른 열 중 수정 범위로 매핑했고 행 값도, 수정 범위 기본값도 없는 필드다. TableField는 수정
+        범위로 매핑한 표 열을 모두 골랐고 모두 비었을 때만 빈 표로 바꾼다. 빈 값 모양은 작업공간 일괄 수정의
+        값 비우기와 같다. 매핑 화면은 지울 수 없는 필드를 고르지 못하게 하지만, 그래도 넘어오면 오류로 막는다.
 
         돌려주는 값: (기본 필드 payload 키 -> 빈 값, 사용자 정의 필드 빈 값 목록)
         """
         builtin_values: dict[str, Any] = {}
         custom_values: list[dict[str, Any]] = []
-        if not self.state.clear_blank_on_update or self.state.schema_df is None:
+        clear_columns = set(self.state.clear_blank_columns)
+        if not clear_columns or self.state.schema_df is None:
             return builtin_values, custom_values
 
         upload_mode = self.state.upload_mode
@@ -948,7 +949,7 @@ class WizardItemBuilderService:
                 upload_mode=upload_mode,
             )
         }
-        table_has_value: dict[str, bool] = {}
+        table_clear: dict[str, bool] = {}
         clear_fields: list[tuple[str, str, pd.Series]] = []
         for df_col, schema_field in self.state.selected_mapping.items():
             if schema_field in default_fields:
@@ -968,57 +969,78 @@ class WizardItemBuilderService:
                     cell = row[df_col] if df_col in row.index else None
                     cells = cell if isinstance(cell, list) else [cell]
                     has_value = any(self._has_configured_value(value) for value in cells)
-                    table_has_value[schema_field] = table_has_value.get(schema_field, False) or has_value
+                    table_clear[schema_field] = (
+                        table_clear.get(schema_field, True) and df_col in clear_columns and not has_value
+                    )
                 continue
-            if self._has_row_value(row, df_col):
-                continue
-            tracker_field = TrackerItemBase._normalize_tracker_field_name(
-                str(field_row.get("tracker_item_field") or schema_field).strip()
-            )
-            if tracker_field == "name" or tracker_field in TrackerItemBase.NON_CREATABLE_FIELDS:
-                continue
-            clear_fields.append((df_col, schema_field, field_row))
+            if df_col in clear_columns and not self._has_row_value(row, df_col):
+                clear_fields.append((df_col, schema_field, field_row))
 
-        for table_field, has_value in table_has_value.items():
-            if not has_value:
+        for table_field, should_clear in table_clear.items():
+            if should_clear:
                 field_row = self.state.schema_df[self.state.schema_df["field_name"] == table_field].iloc[0]
                 clear_fields.append((table_field, table_field, field_row))
 
         for df_col, schema_field, field_row in clear_fields:
-            tracker_field = TrackerItemBase._normalize_tracker_field_name(
-                str(field_row.get("tracker_item_field") or schema_field).strip()
-            )
-            refused_reason = None
-            if tracker_field == "status" or schema_field.strip().casefold() == "status":
-                refused_reason = "status"
-            elif bool(field_row.get("mandatory", False)):
-                refused_reason = "mandatory"
-            elif not field_row.get("is_supported", True):
-                refused_reason = "unsupported"
+            refused_reason = self.blank_clear_refusal(field_row, schema_field)
+            if refused_reason == "fixed":
+                continue
+            if refused_reason is not None:
+                self._raise_payload_error(
+                    "BLANK_CLEAR_NOT_ALLOWED",
+                    schema_field=schema_field,
+                    df_col=df_col,
+                    row_id=row_id,
+                    detail=f"reason={refused_reason}",
+                )
+            tracker_field = self._clear_target_field(field_row, schema_field)
+            if self._is_builtin_clear_target(field_row, tracker_field):
+                payload_key = TrackerItemBase.PAYLOAD_FIELD_MAP[tracker_field]
+                builtin_values[payload_key] = self._builtin_clear_value(field_row, tracker_field)
             else:
-                payload_target_kind = field_row.get("payload_target_kind")
-                if payload_target_kind == PayloadTargetKind.BUILTIN_FIELD.value or (
-                    payload_target_kind != PayloadTargetKind.CUSTOM_FIELD.value
-                    and tracker_field in TrackerItemBase.PAYLOAD_FIELD_MAP
-                ):
-                    payload_key = TrackerItemBase.PAYLOAD_FIELD_MAP[tracker_field]
-                    builtin_values[payload_key] = self._builtin_clear_value(field_row, tracker_field)
-                    continue
-                clear_value = self._custom_clear_value(field_row, schema_field)
-                if clear_value is not None:
-                    custom_values.append(clear_value)
-                    continue
-                refused_reason = "unsupported_type"
-
-            self._raise_payload_error(
-                "BLANK_CLEAR_NOT_ALLOWED",
-                schema_field=schema_field,
-                df_col=df_col,
-                row_id=row_id,
-                detail=f"reason={refused_reason}",
-            )
+                custom_values.append({
+                    "fieldId": int(field_row.get("field_id")),
+                    "name": schema_field,
+                    **(self._custom_clear_shape(field_row, schema_field) or {}),
+                })
 
         return builtin_values, custom_values
+
+    @classmethod
+    def blank_clear_refusal(cls, field_row: pd.Series, schema_field: str) -> str | None:
+        """빈칸으로 지울 수 없는 필드면 그 이유. 매핑 화면의 선택과 payload 생성이 같은 판정을 쓴다.
+
+        fixed는 이름(Summary)처럼 업로드로 지우는 대상이 아닌 필드다.
+        """
+        tracker_field = cls._clear_target_field(field_row, schema_field)
+        if tracker_field == "name" or tracker_field in TrackerItemBase.NON_CREATABLE_FIELDS:
+            return "fixed"
+        if tracker_field == "status" or schema_field.strip().casefold() == "status":
+            return "status"
+        if bool(field_row.get("mandatory", False)):
+            return "mandatory"
+        if not field_row.get("is_supported", True):
+            return "unsupported"
+        if (
+            not cls._is_builtin_clear_target(field_row, tracker_field)
+            and cls._custom_clear_shape(field_row, schema_field) is None
+        ):
+            return "unsupported_type"
+        return None
+
+    @staticmethod
+    def _clear_target_field(field_row: pd.Series, schema_field: str) -> str:
+        return TrackerItemBase._normalize_tracker_field_name(
+            str(field_row.get("tracker_item_field") or schema_field).strip()
+        )
+
+    @staticmethod
+    def _is_builtin_clear_target(field_row: pd.Series, tracker_field: str) -> bool:
+        payload_target_kind = field_row.get("payload_target_kind")
+        return payload_target_kind == PayloadTargetKind.BUILTIN_FIELD.value or (
+            payload_target_kind != PayloadTargetKind.CUSTOM_FIELD.value
+            and tracker_field in TrackerItemBase.PAYLOAD_FIELD_MAP
+        )
 
     @staticmethod
     def _builtin_clear_value(field_row: pd.Series, tracker_field: str) -> Any:
@@ -1032,30 +1054,24 @@ class WizardItemBuilderService:
             return ""
         return None
 
-    def _custom_clear_value(self, field_row: pd.Series, schema_field: str) -> dict[str, Any] | None:
-        """사용자 정의 필드의 빈 값. 비우는 모양을 모르는 형식(URL, 색 등)이면 None."""
-        value_type = AbstractFieldValue.resolve_class(self._schema_field_info(field_row, schema_field)).__name__
+    @classmethod
+    def _custom_clear_shape(cls, field_row: pd.Series, schema_field: str) -> dict[str, Any] | None:
+        """사용자 정의 필드의 빈 값 모양. 비우는 모양을 모르는 형식(URL, 색 등)이면 None."""
+        value_type = AbstractFieldValue.resolve_class(cls._schema_field_info(field_row, schema_field)).__name__
         if bool(field_row.get("is_option_like", False)):
             value_type = FieldValueType.CHOICE.value
-        clear_value: dict[str, Any] = {
-            "fieldId": int(field_row.get("field_id")),
-            "name": schema_field,
-            "type": value_type,
-        }
         if value_type in {FieldValueType.CHOICE.value, FieldValueType.TABLE.value}:
-            clear_value["values"] = []
-        elif value_type in {
+            return {"type": value_type, "values": []}
+        if value_type in {
             FieldValueType.BOOL.value,
             FieldValueType.INTEGER.value,
             FieldValueType.DECIMAL.value,
             FieldValueType.DATE.value,
         }:
-            clear_value["value"] = None
-        elif value_type in {FieldValueType.TEXT.value, FieldValueType.WIKI_TEXT.value}:
-            clear_value["value"] = ""
-        else:
-            return None
-        return clear_value
+            return {"type": value_type, "value": None}
+        if value_type in {FieldValueType.TEXT.value, FieldValueType.WIKI_TEXT.value}:
+            return {"type": value_type, "value": ""}
+        return None
 
     def _build_row_payload(self, row: pd.Series, row_id: int, *, operation: str = "create") -> dict[str, Any]:
         """단일 생성 행에서 순수 item payload만 계산한다."""

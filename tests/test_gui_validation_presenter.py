@@ -123,7 +123,7 @@ class ValidationPresenterTest(unittest.TestCase):
 
                 self.assertEqual((column, field), ("담당 열", "담당"))
                 self.assertIn(expected, message)
-                self.assertIn("빈칸이면 기존 값 지우기", action)
+                self.assertIn("빈칸이면 지우기", action)
 
     def test_missing_name_error_asks_to_fill_summary_or_id(self) -> None:
         row = pd.Series(

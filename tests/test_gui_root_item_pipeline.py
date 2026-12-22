@@ -950,7 +950,7 @@ class GuiRootItemPipelineServiceTest(unittest.TestCase):
             mapping_context = service.prepare_mapping_context(settings, file_state)
 
             off_context = service.validate_mapping(mapping_context, mapping)
-            mapping_context.clear_blank_on_update = True
+            mapping_context.clear_blank_columns = ["담당자"]
             UpsertModeFakeClient.reset_calls()
             on_context = service.validate_mapping(mapping_context, mapping)
 
