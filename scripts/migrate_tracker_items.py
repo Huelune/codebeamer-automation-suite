@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Iterator
 from copy import copy
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from typing import NoReturn
@@ -38,6 +39,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.excel_reader import ExcelReader
 from src.hierarchy_processor import HierarchyProcessor
+
+
+def side_name(side: str) -> str:
+    """화면에 찍을 파일 이름표. 결정표는 그대로 쓴다."""
+    return {"A": "옮길 트래커(A)", "B": "받을 트래커(B)"}.get(side, side)
 
 
 class MigrationError(Exception):
@@ -87,7 +93,7 @@ def value_key(value: Any) -> str | None:
 
 
 EXCEL_OPEN_FAILED = (
-    "{side} 파일을 Excel로 열지 못했습니다({kind}) -> Excel에서 열리는지 확인하고, 안 되면 DRM을 해제해 주세요"
+    "{side} 파일을 Excel로 열지 못했습니다({kind}) -> Excel에서 열어 보고 안 되면 DRM을 풀어 주세요"
 )
 
 
@@ -173,7 +179,7 @@ def readable_xlsx(
             )
         except Exception as exc:  # COM 오류 모양이 여러 가지라 모두 받는다. 원문은 로그 파일에만 쓴다
             write_log()
-            raise MigrationError(EXCEL_OPEN_FAILED.format(side=side, kind=type(exc).__name__)) from exc
+            raise MigrationError(EXCEL_OPEN_FAILED.format(side=side_name(side), kind=type(exc).__name__)) from exc
         yield plain
 
 
@@ -187,26 +193,27 @@ def read_export(
     with_hierarchy: bool,
 ) -> ExportSheet:
     """내보내기 Excel을 읽어 여러 줄 레코드를 합치고 필요하면 Summary 들여쓰기로 계층을 만든다."""
+    name = side_name(side)
     if path.suffix.lower() != ".xlsx":
-        raise MigrationError(f"{side} 파일이 .xlsx가 아닙니다 -> Excel에서 .xlsx로 저장해 다시 실행해 주세요")
+        raise MigrationError(f"{name} 파일이 .xlsx가 아닙니다 -> Excel에서 .xlsx로 저장해 다시 실행해 주세요")
     try:
         headers = ExcelReader(header_row=header_row).read_headers(str(path), sheet)
         if summary_col is None:
             summary_col = next((name for name in headers if name.casefold() == "summary"), None)
         if summary_col is None:
             raise MigrationError(
-                f"{side} 파일에서 Summary 열을 찾지 못했습니다 -> --summary-column으로 열 이름을 지정해 주세요"
+                f"{name} 파일에서 Summary 열을 찾지 못했습니다 -> --summary-column으로 열 이름을 지정해 주세요"
             )
         rows = ExcelReader(header_row, summary_col).read_excel(str(path), sheet)
         if rows.empty:
             raise MigrationError(
-                f"{side} 파일에 데이터 행이 없습니다 -> 시트(--sheet)·헤더 행(--header-row)을 확인해 주세요"
+                f"{name} 파일에 데이터 행이 없습니다 -> 시트(--sheet)·헤더 행(--header-row)을 확인해 주세요"
             )
         processor = HierarchyProcessor(header_row, summary_col)
         records = processor.merge_multiline_records(rows, list_cols=[name for name in headers if name != summary_col])
     except ValueError as exc:
         raise MigrationError(
-            f"{side} 파일을 읽지 못했습니다 -> 시트(--sheet)·헤더 행(--header-row)과 겹치는 헤더 이름을 확인해 주세요"
+            f"{name} 파일을 읽지 못했습니다 -> 시트(--sheet)·헤더 행(--header-row)과 겹치는 헤더 이름을 확인해 주세요"
         ) from exc
     if with_hierarchy:
         try:
@@ -215,8 +222,8 @@ def read_export(
             if side == "B":  # B 계층은 부모로 짝짓는 데만 쓴다. 못 읽으면 Summary로만 짝짓는다
                 return ExportSheet(headers, summary_col, processor._item_id_column(headers), rows, records)
             raise MigrationError(
-                f"{side} 파일의 Summary 들여쓰기가 한 번에 두 단계 이상 깊어지는 곳이 있습니다 "
-                "-> 그 행의 들여쓰기를 고쳐 주세요"
+                f"{name} 파일에 Summary 들여쓰기가 한 번에 두 단계 이상 깊어지는 행이 있습니다 "
+                "-> 그 들여쓰기를 고쳐 주세요"
             ) from exc
     spaces = count_space_summaries(path, sheet, header_row, headers.index(summary_col)) if with_hierarchy else 0
     return ExportSheet(headers, summary_col, processor._item_id_column(headers), rows, records, spaces)
@@ -281,14 +288,14 @@ def plan_output_order(
 
 
 VALUE_COMPARE_MAX_DISTINCT = 50
-NOTE_MOVED = "B의 지금 위치에 덮어씀(A의 부모가 새 아이템)"
+NOTE_MOVED = "덮어쓰지만 B에서의 위치는 그대로임(A에서의 부모는 새로 만드는 아이템이라 그 아래로 옮기지 않음)"
 NOTE_NO_SUMMARY = "Summary 없음"
-NOTE_MULTI = "여러 값이 값 하나 필드로 감: "
-NOTE_B_CHANGED = "B가 바뀜: 이 결정을 다시 확인해 주세요"
-NOTE_A_DUP = "A 안에 같은 Summary 여러 건"
-NOTE_BY_PARENT = "부모 Summary로 짝지음"
-NOTE_LIFTED = "제외해서 하위의 새 아이템이 위 단계로 올라감"
-MAX_NOTE_IDS = 10
+NOTE_MULTI = "값이 여러 개인데 B 필드는 하나만 받는 것으로 보임(그러면 첫 번째 값만 올라감): "
+NOTE_B_CHANGED = "이 결정을 한 뒤 B에서 Summary가 같은 아이템이 바뀜 -> 다시 확인해 주세요"
+NOTE_UNDECIDED = "Summary가 같은 아이템이 A에 {a}건, B에 {b}건 있고 부모로도 짝을 정하지 못함"
+NOTE_B_TAKEN = "Summary가 같은 B 아이템은 모두 다른 A 아이템이 덮어쓰므로 새로 만듦"
+NOTE_BY_PARENT = "Summary가 같은 아이템이 여럿이라 부모의 Summary까지 비교해 짝을 정함"
+NOTE_LIFTED = "제외해서 하위의 새 아이템이 위 단계로 올라감(B id를 적으면 그 B 아이템 아래에 만듦)"
 
 
 @dataclass
@@ -321,6 +328,7 @@ class MatchDecision:
     suggested_action: str = ""
     suggested_b_ids: str = ""  # 분석 때 같은 Summary였던 B id 전부. 바뀌면 이어받은 결정을 다시 보게 한다
     a_id: int | None = None  # 사람이 A 아이템을 찾는 데만 쓴다. 결정표에서 다시 읽지 않는다
+    bad_b_id: bool = False  # B id 칸이 채워져 있지만 숫자 ID 하나가 아니다. 이때 b_id는 None이다
 
 
 @dataclass
@@ -550,11 +558,10 @@ def analyze(a: ExportSheet, b: ExportSheet, previous: Decisions | None = None) -
             notes.append(NOTE_NO_SUMMARY)
         if by_parent:
             notes.append(NOTE_BY_PARENT)
-        if suggested_action == ACTION_DUPLICATE and key is not None and a_key_counts[key] >= 2:
-            notes.append(NOTE_A_DUP)
-        if len(found) >= 2 and not by_parent:  # 부모로 짝지었으면 후보 목록은 필요 없다
-            rest = f" 외 {len(found) - MAX_NOTE_IDS}" if len(found) > MAX_NOTE_IDS else ""
-            notes.append(f"B에 같은 Summary 여러 건: {', '.join(map(str, found[:MAX_NOTE_IDS]))}{rest}")
+        if suggested_action == ACTION_DUPLICATE and key is not None:
+            notes.append(NOTE_UNDECIDED.format(a=a_key_counts[key], b=len(found)))
+        if suggested_action == ACTION_CREATE and found:
+            notes.append(NOTE_B_TAKEN)
         b_id, action = suggested_id, suggested_action
         found_text = ", ".join(map(str, found))
         prev = prev_matches.get((a_row, key))
@@ -973,10 +980,35 @@ def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
     for col in "FG":
         matches_ws.column_dimensions[col].hidden = True
     action_list = DataValidation(
-        type="list", formula1=f'"{",".join(ACTIONS)}"', showErrorMessage=True
+        type="list",
+        formula1=f'"{",".join(ACTIONS)}"',
+        showErrorMessage=True,
+        showInputMessage=True,
+        promptTitle="처리",
+        prompt=(
+            "덮어씀: B id 칸의 아이템을 A 값으로 바꿉니다.\n새로 만듦: 받을 트래커(B)에 새로 만듭니다.\n"
+            "제외: 옮기지 않습니다. 하위 아이템은 옮깁니다.\n중복: 아직 정하지 않았습니다. 바꿔야 합니다."
+        ),
     )
-    action_list.add(f"D2:D{max(len(decisions.matches) + 1, 2)}")
-    matches_ws.add_data_validation(action_list)
+    # 직접 입력할 때만 막힌다. 붙여 넣은 값은 convert가 검사한다
+    id_rule = DataValidation(
+        type="whole",
+        operator="greaterThan",
+        formula1="0",
+        allow_blank=True,
+        showErrorMessage=True,
+        errorTitle="B id",
+        error="받을 트래커(B)의 아이템 ID 하나를 숫자로만 적어 주세요.",
+        showInputMessage=True,
+        promptTitle="B id",
+        prompt=(
+            "처리가 '덮어씀'이면 덮어쓸 받을 트래커(B) 아이템의 ID 하나를 적습니다. Summary가 같은 B 아이템의 ID는 "
+            "같은 행 H열에 있습니다.\n'새로 만듦'이면 비워 둡니다."
+        ),
+    )
+    for rule, col in ((action_list, "D"), (id_rule, "C")):
+        rule.add(f"{col}2:{col}{max(len(decisions.matches) + 1, 2)}")
+        matches_ws.add_data_validation(rule)
 
     _save_workbook(workbook, path)
 
@@ -1016,7 +1048,7 @@ REVIEW_VALUE_HEADERS = [
     "A 아이템 ID",
 ]
 REVIEW_OVERVIEW = [
-    "A 트래커의 아이템을 B 트래커로 옮기기 전에 확인할 내용",
+    "A 트래커(옮길 트래커)의 아이템을 B 트래커(받을 트래커)로 옮기기 전에 확인할 내용",
     "",
     "이관 방식",
     "- A 아이템과 Summary가 같은 아이템이 B 트래커에 있으면 그 B 아이템을 업데이트하고, 없으면 B 트래커에 새로 "
@@ -1074,7 +1106,7 @@ RESULT_FIELD_HEADERS = ["A 필드", "값이 있는 아이템 수", "A 아이템 
 SHEET_RESULT_VALUES = "값 변경"
 SHEET_RESULT_FIELDS = "이관하지 않은 필드"
 RESULT_OVERVIEW = [
-    "A 트래커의 아이템을 B 트래커로 이관하는 업로드 파일의 내용",
+    "A 트래커(옮길 트래커)의 아이템을 B 트래커(받을 트래커)로 이관하는 업로드 파일의 내용",
     "",
     "업로드하기 전에 만든 목록입니다. 업로드 성공 여부와 새로 생성되는 B 아이템의 ID는 들어 있지 않습니다.",
     "",
@@ -1232,6 +1264,7 @@ def read_decisions(path: Path) -> Decisions:
                     _id_or_none(r[5]),
                     value_key(r[6]) or "",
                     str(r[7] or ""),
+                    bad_b_id=value_key(r[2]) is not None and _id_or_none(r[2]) is None,
                 )
             )
     except (TypeError, ValueError) as exc:
@@ -1239,16 +1272,40 @@ def read_decisions(path: Path) -> Decisions:
     return Decisions(fields, values, matches)
 
 
-FIELD_UNKNOWN_B = "필드: B 파일에 없는 B 열 이름"
-FIELD_DUP_B = "필드: 두 A 열이 같은 B 열을 가리킴"
-FIELD_STALE = "필드: 값 비교 뒤 B 열이 바뀜 -> analyze를 다시 돌려 주세요"
-FIELD_A_CHANGED = "필드: A 파일 열과 맞지 않음 -> analyze를 다시 돌려 주세요"
-MATCH_STALE = "매칭: A 파일 레코드와 맞지 않음 -> analyze를 다시 돌려 주세요"
-MATCH_DUP = "매칭: 중복이 남음 -> B id와 덮어씀, 새로 만듦, 제외 중 하나로 바꿔 주세요"
-MATCH_NO_ID = "매칭: B id가 B 파일에 없음, 또는 덮어씀인데 비었음"
-MATCH_SAME_ID = "매칭: 같은 B id를 두 레코드가 씀"
-MATCH_BAD_ACTION = "매칭: 처리 칸이 덮어씀·새로 만듦·제외·중복이 아님"
-MATCH_NO_SUMMARY = "매칭: Summary 없는 레코드 -> A에서 채운 뒤 analyze를 다시 돌려 주세요"
+# 멈춤 화면의 문제 설명. 고치는 법은 STOP_FIXES에 둔다. 열 글자는 결정표에서 보이는 Excel 열이다
+FIELD_UNKNOWN_B = "'B 열' 칸에 적은 이름이 받을 트래커(B) 파일의 열 이름에 없습니다."
+FIELD_DUP_B = "여러 행의 'B 열' 칸에 같은 이름이 있습니다. B 필드 하나에는 A 필드 하나만 넣을 수 있습니다."
+FIELD_STALE = "값을 비교한 뒤에 'B 열' 칸이 바뀌어 값 시트의 내용이 맞지 않습니다."
+FIELD_A_CHANGED = "옮길 트래커(A) 파일의 열이 결정표를 만들 때와 다릅니다."
+MATCH_STALE = "옮길 트래커(A) 파일의 아이템이나 행 위치가 결정표를 만들 때와 다릅니다."
+MATCH_DUP = "'처리'(D열)가 아직 '중복'입니다. Summary가 같은 아이템이 여럿이라 도구가 정하지 못했습니다."
+MATCH_BLANK_ID = "'처리'(D열)는 '덮어씀'인데 'B id'(C열)가 비어 있습니다."
+MATCH_BAD_ID = "'B id'(C열)에 ID 하나가 아닌 내용이 있습니다(ID 여러 개, 글자, 보이지 않는 문자 등)."
+MATCH_NO_ID = "'B id'(C열)에 적은 ID가 받을 트래커(B) 파일에 없습니다. A의 ID를 적었는지 확인해 주세요."
+MATCH_SAME_ID = "여러 행의 'B id'(C열)에 같은 ID가 있습니다. B 아이템 하나는 한 번만 덮어쓸 수 있습니다."
+MATCH_BAD_ACTION = "'처리'(D열)가 비었거나 정해진 말이 아닙니다."
+MATCH_NO_SUMMARY = "옮길 트래커(A) 아이템의 Summary가 비어 있습니다."
+RERUN_ANALYZE = "analyze를 다시 돌립니다. 결정표에 고쳐 둔 내용은 이어받습니다."
+STOP_FIXES = {
+    FIELD_UNKNOWN_B: ["'B 열' 칸의 목록에서 고릅니다. 옮기지 않을 필드이면 칸을 비웁니다."],
+    FIELD_DUP_B: ["옮길 행 하나만 남기고 나머지 행의 'B 열' 칸을 비웁니다."],
+    FIELD_STALE: [RERUN_ANALYZE, "그다음 값 시트에 새로 나온 값을 확인합니다."],
+    FIELD_A_CHANGED: [RERUN_ANALYZE],
+    MATCH_STALE: [RERUN_ANALYZE, "A 파일에서 행 위치가 바뀐 아이템은 이어받지 못하니 다시 정합니다."],
+    MATCH_DUP: ["덮어씀(C열에 B 아이템 ID도 적음), 새로 만듦, 제외 중 하나로 바꿉니다."],
+    MATCH_BLANK_ID: [
+        "덮어쓸 B 아이템의 ID 하나를 C열에 적습니다. Summary가 같은 B 아이템의 ID가 같은 행 H열에 있습니다.",
+        "덮어쓸 아이템이 없으면 '처리'를 '새로 만듦'으로 바꿉니다.",
+    ],
+    MATCH_BAD_ID: ["칸을 지우고 숫자 ID 하나만 직접 입력합니다. H열에 ID가 여러 개면 그중 하나만 적습니다."],
+    MATCH_NO_ID: ["같은 행 H열이나 B 파일의 ID 열에 있는 ID로 바꿉니다. '제외'인 행은 비워도 됩니다."],
+    MATCH_SAME_ID: ["한 행만 '덮어씀'으로 두고, 나머지는 다른 ID를 적거나 '새로 만듦' 또는 '제외'로 바꿉니다."],
+    MATCH_BAD_ACTION: ["덮어씀, 새로 만듦, 제외 중 하나를 칸의 목록에서 고릅니다."],
+    MATCH_NO_SUMMARY: [
+        "옮기지 않을 아이템이면 '제외'로 바꿉니다.",
+        "옮길 아이템이면 A 파일에 Summary를 채우고 analyze를 다시 돌립니다.",
+    ],
+}
 
 
 @dataclass(frozen=True)
@@ -1291,9 +1348,13 @@ def check_decisions(decisions: Decisions, a: ExportSheet, b: ExportSheet) -> lis
         if match.action == ACTION_DUPLICATE:
             problems.append(Problem(MATCH_DUP, SHEET_MATCHES, row))
         # 제외의 B id는 하위의 새 아이템을 넣을 자리다. 비워 둘 수 있다
-        unknown_id = match.b_id not in b_ids and (match.b_id is not None or match.action == ACTION_OVERWRITE)
-        if match.action in (ACTION_OVERWRITE, ACTION_EXCLUDE) and unknown_id:
-            problems.append(Problem(MATCH_NO_ID, SHEET_MATCHES, row))
+        if match.action in (ACTION_OVERWRITE, ACTION_EXCLUDE):
+            if match.bad_b_id:
+                problems.append(Problem(MATCH_BAD_ID, SHEET_MATCHES, row))
+            elif match.b_id is not None and match.b_id not in b_ids:
+                problems.append(Problem(MATCH_NO_ID, SHEET_MATCHES, row))
+            elif match.b_id is None and match.action == ACTION_OVERWRITE:
+                problems.append(Problem(MATCH_BLANK_ID, SHEET_MATCHES, row))
         if match.summary is None and match.action != ACTION_EXCLUDE:
             problems.append(Problem(MATCH_NO_SUMMARY, SHEET_MATCHES, row))
         if match.action == ACTION_OVERWRITE and match.b_id is not None and used[match.b_id] >= 2:
@@ -1440,8 +1501,12 @@ def write_log() -> None:
         (Path(tempfile.gettempdir()) / LOG_NAME).write_text(traceback.format_exc(), encoding="utf-8")
 
 NO_DECISIONS = "결정표가 없습니다 -> analyze를 먼저 돌려 주세요"
-MAX_STOP_KINDS = 10
-MAX_STOP_ROWS = 5
+MAX_STOP_KINDS = 8  # 종류마다 네 줄까지 쓴다. 한 화면(40줄)에 들어가는 만큼만 찍는다
+MAX_STOP_ROWS = 10
+OPEN_WARNING = (
+    "주의: 결정표가 Excel에 열려 있습니다. 저장하지 않은 내용은 읽지 못합니다 "
+    "-> 저장하고 닫은 뒤 다시 돌려 주세요"
+)
 
 
 def clear_screen() -> None:
@@ -1449,8 +1514,9 @@ def clear_screen() -> None:
 
 
 def load_export(path: Path, side: str, sheet: str | int, header_row: int, summary_col: str | None) -> ExportSheet:
+    name = side_name(side)
     if not path.is_file():
-        raise MigrationError(f"{side} 파일을 찾지 못했습니다 -> 경로를 확인해 주세요")
+        raise MigrationError(f"{name} 파일을 찾지 못했습니다 -> 경로를 확인해 주세요")
     try:
         export = read_export(
             path,
@@ -1461,9 +1527,9 @@ def load_export(path: Path, side: str, sheet: str | int, header_row: int, summar
             with_hierarchy=True,  # B 계층은 부모로 짝짓는 데 쓴다
         )
     except zipfile.BadZipFile as exc:
-        raise MigrationError(f"{side} 파일을 열지 못했습니다 -> Excel에서 .xlsx로 다시 저장해 주세요") from exc
+        raise MigrationError(f"{name} 파일을 열지 못했습니다 -> Excel에서 .xlsx로 다시 저장해 주세요") from exc
     if side == "B" and export.id_col is None:
-        raise MigrationError("B 파일에 id 열이 없습니다 -> ID 열을 넣어 다시 내보내 주세요")
+        raise MigrationError("받을 트래커(B) 파일에 id 열이 없습니다 -> ID 열을 넣어 다시 내보내 주세요")
     return export
 
 
@@ -1479,7 +1545,7 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
     items, values = review(a, b, decisions)
     write_review(review_path(a_path), items, values)
     levels = Counter(item.level for item in items) + Counter(value.level for value in values)
-    print(f"[분석] A 레코드 {s.a_records}건 / B 아이템 {s.b_items}건")
+    print(f"[분석] 옮길 트래커(A) 아이템 {s.a_records}건 / 받을 트래커(B) 아이템 {s.b_items}건")
     print(
         f"  계층: A 하위 레코드 {s.child_records}건 (가장 깊은 단계 {s.max_depth}), "
         f"B 하위 아이템 {s.b_child_records}건"
@@ -1503,8 +1569,39 @@ def run_analyze(a_path: Path, a: ExportSheet, b: ExportSheet) -> None:
     print("결정표와 검토 목록(A 아이템 ID별 설명)을 A 파일과 같은 폴더에 만들었습니다.")
     print(f"검토 목록: 필수 {levels[LEVEL_REQUIRED]}건, 확인 권장 {levels[LEVEL_CHECK]}건, 참고 {levels[LEVEL_INFO]}건")
     if s.duplicate:
-        print(f"먼저 매칭 시트의 중복 {s.duplicate}건을 정해 주세요.")
+        print(f"먼저 결정표 매칭 시트에서 '처리'가 '중복'인 {s.duplicate}건을 다른 값으로 정해 주세요.")
     print("다음: 결정표의 노란 칸을 확인하고 convert를 돌려 주세요.")
+
+
+def warn_if_open(path: Path) -> None:
+    """Excel은 문서를 열어 둔 동안 같은 폴더에 ~$ 파일을 만든다. 열려 있어도 읽히므로 예전 내용을 읽을 수 있다."""
+    if path.with_name(f"~${path.name}").exists():
+        print(OPEN_WARNING)
+
+
+def print_problems(problems: list[Problem], path: Path) -> None:
+    """고칠 곳을 종류별로 어느 시트 몇 행인지, 무엇이 문제인지, 어떻게 고치는지 찍는다."""
+    saved = datetime.fromtimestamp(path.stat().st_mtime)
+    print(f"[변환 멈춤] 결정표에서 고칠 곳 {len(problems)}건 (A = 옮길 트래커, B = 받을 트래커)")
+    print("  행 번호는 이름이 '_결정표.xlsx'로 끝나는 파일의 행입니다. A·B 내보내기 파일의 행이 아닙니다.")
+    print(f"  {saved:%m-%d %H:%M}에 저장한 결정표를 읽었습니다. 그 뒤에 고친 내용은 저장해야 반영됩니다.")
+    warn_if_open(path)
+    kinds = list(dict.fromkeys(p.kind for p in problems))
+    for number, kind in enumerate(kinds[:MAX_STOP_KINDS], start=1):
+        same = [p for p in problems if p.kind == kind]
+        if same[0].row == 1:
+            where = "전체"
+        else:
+            rows = ", ".join(str(p.row) for p in same[:MAX_STOP_ROWS])
+            rest = f" 외 {len(same) - MAX_STOP_ROWS}" if len(same) > MAX_STOP_ROWS else ""
+            where = f"{len(same)}건: 행 {rows}{rest}"
+        print(f"{number}) {same[0].sheet} 시트 {where}")
+        print(f"   문제: {kind}")
+        for label, line in zip(("고치기:", "       "), STOP_FIXES[kind], strict=False):
+            print(f"   {label} {line}")
+    if len(kinds) > MAX_STOP_KINDS:
+        print(f"나머지 {len(kinds) - MAX_STOP_KINDS}종류는 위를 고친 뒤 다시 돌리면 나옵니다.")
+    print("모두 고치면 결정표를 저장하고 Excel에서 닫은 뒤 convert를 다시 돌려 주세요.")
 
 
 def run_convert(
@@ -1519,18 +1616,7 @@ def run_convert(
     """a_source는 A 칸을 읽을 파일이다. DRM 문서면 Excel로 옮긴 임시 사본이고, 결과는 a_path 옆에 쓴다."""
     problems = check_decisions(decisions, a, b)
     if problems:
-        print(f"[변환 멈춤] 결정표에서 고칠 곳 {len(problems)}건")
-        kinds = list(dict.fromkeys(p.kind for p in problems))[:MAX_STOP_KINDS]
-        for kind in kinds:
-            same = [p for p in problems if p.kind == kind]
-            if same[0].row == 1:
-                where = "시트 전체"
-            else:
-                rows = ", ".join(str(p.row) for p in same[:MAX_STOP_ROWS])
-                rest = f" 외 {len(same) - MAX_STOP_ROWS}" if len(same) > MAX_STOP_ROWS else ""
-                where = f"행 {rows}{rest}"
-            print(f"  {kind}: {len(same)}건 ({where})")
-        print("결정표를 고친 뒤 convert를 다시 돌려 주세요.")
+        print_problems(problems, decision_path(a_path))
         return 1
     s = write_upload_file(a_source, a, b, decisions, upload_path(a_path), sheet=sheet, header_row=header_row)
     write_result(result_path(a_path), a, b, decisions)
@@ -1540,8 +1626,9 @@ def run_convert(
         f"  열: 옮김 {s.columns_kept}, 버림 {s.columns_dropped} / "
         f"값: 바꾼 칸 {s.replaced_cells}, 비운 칸 {s.blanked_cells}"
     )
-    print("B 업로드 파일(헤더 행 1)과 결과 정리 파일을 A 파일과 같은 폴더에 만들었습니다.")
+    print("받을 트래커(B)에 올릴 파일(헤더 행 1)과 결과 정리 파일을 A 파일과 같은 폴더에 만들었습니다.")
     print("다음: 배치 작업의 혼합 처리로 검증까지 돌려 보세요. 빈칸으로 B 값을 지우는 업로드 옵션은 아직 없습니다.")
+    warn_if_open(decision_path(a_path))
     return 0
 
 

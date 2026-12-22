@@ -405,16 +405,25 @@ class AnalyzeTest(unittest.TestCase):
         _, stats = script.analyze(a, b)
         self.assertEqual((stats.child_records, stats.space_summaries), (0, 2))
 
-    def test_duplicate_notes_list_b_ids_and_a_side(self) -> None:
+    def test_notes_explain_undecided_and_created_items(self) -> None:
         decisions, _ = script.analyze(*self.match_sheets())
         notes = [m.note for m in decisions.matches]
         self.assertEqual(notes[2:4], ["", ""])  # B에 없어 새로 만든다
-        self.assertEqual(notes[4], "B에 같은 Summary 여러 건: 201, 202")
-        b_rows = [[100 + i, "dup"] for i in range(12)]
-        a, b = self.sheets(["ID", "Summary"], [[1, "dup"]], ["ID", "Summary"], b_rows)
+        self.assertEqual(notes[4], "Summary가 같은 아이템이 A에 1건, B에 2건 있고 부모로도 짝을 정하지 못함")
+        self.assertEqual(decisions.matches[4].suggested_b_ids, "201, 202")
+        a, b = self.sheets(
+            ["ID", "Summary"],
+            [[1, "p1"], [2, "dup"], [3, "p2"], [4, "dup"]],
+            ["ID", "Summary"],
+            [[101, "p1"], [102, "dup"]],
+            a_indents=[0, 1, 0, 1],
+            b_indents=[0, 1],
+        )
         decisions, _ = script.analyze(a, b)
-        ids = ", ".join(str(100 + i) for i in range(10))
-        self.assertEqual(decisions.matches[0].note, f"B에 같은 Summary 여러 건: {ids} 외 2")
+        self.assertEqual(
+            [(m.action, m.note) for m in decisions.matches[1::2]],
+            [("덮어씀", script.NOTE_BY_PARENT), ("새로 만듦", script.NOTE_B_TAKEN)],
+        )
 
     def reanalyze_after_b_grows(self, edit: Any = None) -> tuple[Any, Any]:
         """B에 Y(101)만 있을 때 분석·저장한 뒤, B에 X(102)와 둘째 Y(103)가 생기고 다시 분석한다."""
@@ -797,6 +806,23 @@ class DecisionFileTest(unittest.TestCase):
         read = script.read_decisions(self.path)
         self.assertEqual((read.values[0].new_value, read.values[1].count, read.matches[0].a_row), ("3", 0, 2))
 
+    def test_filled_b_id_that_is_not_one_id_is_not_read_as_blank(self) -> None:
+        for value, expected in (
+            (None, (None, False)),
+            ("  ", (None, False)),
+            (201, (201, False)),
+            (" 201 ", (201, False)),
+            ("201, 202", (None, True)),
+            ("ID 201", (None, True)),
+            ("\u200b201", (None, True)),
+        ):
+            with self.subTest(value=value):
+                wb = self.written()
+                wb["매칭"]["C2"] = value
+                wb.save(self.path)
+                match = script.read_decisions(self.path).matches[0]
+                self.assertEqual((match.b_id, match.bad_b_id), expected)
+
     def test_save_failure_keeps_original_and_cleans_temp(self) -> None:
         script.write_decisions(self.path, self.decisions, self.b)
         before = self.path.read_bytes()
@@ -813,8 +839,12 @@ class DecisionFileTest(unittest.TestCase):
         wb = self.written()
         field_formulas = [v.formula1 for v in wb["필드"].data_validations.dataValidation]
         self.assertIn('"예,아니오"', field_formulas)
-        match_formulas = [v.formula1 for v in wb["매칭"].data_validations.dataValidation]
-        self.assertEqual(match_formulas, ['"덮어씀,새로 만듦,제외,중복"'])
+        match_rules = {str(v.sqref)[0]: v for v in wb["매칭"].data_validations.dataValidation}
+        self.assertEqual(match_rules["D"].formula1, '"덮어씀,새로 만듦,제외,중복"')
+        self.assertEqual((match_rules["C"].type, match_rules["C"].allow_blank), ("whole", True))
+        for rule in match_rules.values():
+            self.assertTrue(rule.showInputMessage)
+            self.assertLessEqual(max(len(rule.prompt), len(rule.error or "")), 255)  # Excel 한도
         for name in ("필드", "매칭"):
             self.assertTrue(all(v.showErrorMessage for v in wb[name].data_validations.dataValidation))
         self.assertFalse(any(v.showErrorMessage for v in wb["값"].data_validations.dataValidation))
@@ -890,7 +920,18 @@ class CheckDecisionsTest(unittest.TestCase):
             (
                 "overwrite without id",
                 {"matches": [replace(m[0], b_id=None), m[1], m[2]]},
-                [P(script.MATCH_NO_ID, "매칭", 2)],
+                [P(script.MATCH_BLANK_ID, "매칭", 2)],
+            ),
+            (
+                "filled but not one id",
+                {
+                    "matches": [
+                        replace(m[0], b_id=None, bad_b_id=True),
+                        replace(m[1], action="제외", b_id=None, bad_b_id=True),
+                        replace(m[2], bad_b_id=True),  # 새로 만듦은 B id를 쓰지 않는다
+                    ]
+                },
+                [P(script.MATCH_BAD_ID, "매칭", 2), P(script.MATCH_BAD_ID, "매칭", 3)],
             ),
             (
                 "same id",
@@ -1290,8 +1331,7 @@ class MainTest(unittest.TestCase):
         self.run_main("analyze", str(a), str(b))
         code, text = self.run_main("convert", str(a), str(b))
         self.assertEqual(code, 1)
-        self.assertIn("중복이 남음", text)
-        self.assertIn("매칭: 중복이 남음", text)
+        self.assertIn(f"   문제: {script.MATCH_DUP}", text.splitlines())
         self.assert_safe_screen(text)
         self.assertFalse(script.upload_path(a).exists())
         self.assertFalse(script.result_path(a).exists())
@@ -1372,14 +1412,57 @@ class MainTest(unittest.TestCase):
     def test_stop_screen_limits_rows_and_marks_whole_sheet(self) -> None:
         a, b = self.make()
         self.run_main("analyze", str(a), str(b))
-        problems = [script.Problem(script.MATCH_DUP, script.SHEET_MATCHES, row) for row in range(2, 10)]
+        problems = [script.Problem(script.MATCH_DUP, script.SHEET_MATCHES, row) for row in range(2, 15)]
         problems.append(script.Problem(script.FIELD_A_CHANGED, script.SHEET_FIELDS, 1))
         with mock.patch.object(script, "check_decisions", return_value=problems):
             code, text = self.run_main("convert", str(a), str(b))
         self.assertEqual(code, 1)
-        self.assertIn("[변환 멈춤] 결정표에서 고칠 곳 9건", text.splitlines())
-        self.assertIn(f"  {script.MATCH_DUP}: 8건 (행 2, 3, 4, 5, 6 외 3)", text.splitlines())
-        self.assertIn(f"  {script.FIELD_A_CHANGED}: 1건 (시트 전체)", text.splitlines())
+        self.assertIn("[변환 멈춤] 결정표에서 고칠 곳 14건 (A = 옮길 트래커, B = 받을 트래커)", text.splitlines())
+        self.assertIn("1) 매칭 시트 13건: 행 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 외 3", text.splitlines())
+        self.assertIn("2) 필드 시트 전체", text.splitlines())
+        self.assert_safe_screen(text)
+
+    def test_stop_screen_separates_blank_wrong_and_unknown_b_id(self) -> None:
+        a, b = self.make([[1, "secret one", "secret_x"], [2, "secret two", "secret_x"], [3, "secret three", None]])
+        self.run_main("analyze", str(a), str(b))
+        path = script.decision_path(a)
+        workbook = load_workbook(path)
+        sheet = workbook[script.SHEET_MATCHES]
+        for row, value in ((2, None), (3, "101, 102"), (4, 999)):
+            sheet.cell(row=row, column=3).value = value
+            sheet.cell(row=row, column=4).value = "덮어씀"
+        workbook.save(path)
+        saved = datetime(2026, 1, 2, 3, 4)
+        script.os.utime(path, (saved.timestamp(), saved.timestamp()))
+        code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assert_safe_screen(text)
+        lines = text.splitlines()
+        for number, row, kind in (
+            (1, 2, script.MATCH_BLANK_ID),
+            (2, 3, script.MATCH_BAD_ID),
+            (3, 4, script.MATCH_NO_ID),
+        ):
+            at = lines.index(f"{number}) 매칭 시트 1건: 행 {row}")
+            self.assertEqual(lines[at + 1], f"   문제: {kind}")
+            self.assertEqual(lines[at + 2], f"   고치기: {script.STOP_FIXES[kind][0]}")
+        self.assertIn("01-02 03:04에 저장한 결정표", text)
+        self.assertNotIn(script.OPEN_WARNING, text)
+
+    def test_convert_warns_when_decisions_are_open_in_excel(self) -> None:
+        a, b = self.make()
+        self.run_main("analyze", str(a), str(b))
+        path = script.decision_path(a)
+        path.with_name(f"~${path.name}").touch()  # Excel이 열어 둔 동안 만드는 파일
+        code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 0)
+        self.assertIn(script.OPEN_WARNING, text.splitlines())
+        self.assert_safe_screen(text)
+        problems = [script.Problem(script.MATCH_DUP, script.SHEET_MATCHES, 2)]
+        with mock.patch.object(script, "check_decisions", return_value=problems):
+            code, text = self.run_main("convert", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn(script.OPEN_WARNING, text.splitlines())
         self.assert_safe_screen(text)
 
     def test_convert_without_decisions(self) -> None:
@@ -1393,7 +1476,7 @@ class MainTest(unittest.TestCase):
         _, b = self.make()
         code, text = self.run_main("analyze", str(self.dir / "none_secret.xlsx"), str(b))
         self.assertEqual(code, 1)
-        self.assertIn("A 파일을 찾지 못했습니다", text)
+        self.assertIn("옮길 트래커(A) 파일을 찾지 못했습니다", text)
         self.assert_safe_screen(text)
 
     def test_b_without_id_column_stops(self) -> None:
@@ -1432,24 +1515,28 @@ class MainTest(unittest.TestCase):
             for name in dir(script)
             if name.startswith(("FIELD_", "MATCH_")) and isinstance(getattr(script, name), str)
         ]
-        self.assertEqual(len(kinds), 10)
+        self.assertEqual(set(kinds), set(script.STOP_FIXES))
         for kind in kinds:
             with self.subTest(kind=kind):
-                problems = [script.Problem(kind, "시트", 100 + row) for row in range(1004)]
+                problems = [script.Problem(kind, "매칭", 10000 + row) for row in range(10010)]
                 with mock.patch.object(script, "check_decisions", return_value=problems):
                     _, text = self.run_main("convert", str(a), str(b))
-                self.assertIn("(행 100, 101, 102, 103, 104 외 999)", text)
+                self.assertIn("1) 매칭 시트 10010건: 행 10000, 10001,", text)
+                self.assertIn("10009 외 10000", text)
                 self.assert_safe_screen(text)
-        for kind in (script.FIELD_A_CHANGED, script.MATCH_STALE):
-            with mock.patch.object(script, "check_decisions", return_value=[script.Problem(kind, "시트", 1)]):
-                _, text = self.run_main("convert", str(a), str(b))
-            self.assertIn(f"  {kind}: 1건 (시트 전체)", text.splitlines())
-            self.assert_safe_screen(text)
+        # 모든 종류가 한꺼번에 나오고 결정표까지 열려 있어도 한 화면에 들어간다
+        path = script.decision_path(a)
+        path.with_name(f"~${path.name}").touch()
+        problems = [script.Problem(kind, "매칭", 2) for kind in sorted(kinds, key=lambda k: -len(script.STOP_FIXES[k]))]
+        with mock.patch.object(script, "check_decisions", return_value=problems):
+            _, text = self.run_main("convert", str(a), str(b))
+        self.assertIn("나머지 4종류는 위를 고친 뒤 다시 돌리면 나옵니다.", text.splitlines())
+        self.assert_safe_screen(text)
 
     def test_folder_as_input_and_bad_header_row(self) -> None:
         a, b = self.make()
         code, text = self.run_main("analyze", str(self.dir), str(b))
-        self.assertEqual((code, "A 파일을 찾지 못했습니다" in text), (1, True))
+        self.assertEqual((code, "옮길 트래커(A) 파일을 찾지 못했습니다" in text), (1, True))
         code, text = self.run_main("analyze", str(a), str(b), "--header-row", "0")
         self.assertEqual((code, "1 이상" in text), (1, True))
         self.assert_safe_screen(text)
@@ -1554,6 +1641,6 @@ class MainTest(unittest.TestCase):
         ):
             code, text = self.run_main("analyze", str(a), str(b))
         self.assertEqual(code, 1)
-        self.assertIn("A 파일을 Excel로 열지 못했습니다(RuntimeError)", text)
+        self.assertIn("옮길 트래커(A) 파일을 Excel로 열지 못했습니다(RuntimeError)", text)
         self.assert_safe_screen(text)
         self.assertIn("secret detail", (self.dir / script.LOG_NAME).read_text(encoding="utf-8"))
