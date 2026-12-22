@@ -579,6 +579,73 @@ class AnalyzeTest(unittest.TestCase):
             ],
         )
 
+    def test_result_file_lists_what_the_upload_file_holds(self) -> None:
+        a, b = self.sheets(
+            ["ID", "Summary", "secret_s", "secret_late", "secret_drop", "secret_unused", "Parent"],
+            [
+                [1, "one", "gone", "x", "d1", None, "p"],
+                [2, "two", "rep", None, None, None, "p"],
+                [3, "three", "rep", "x", "d3", "u", "p"],
+                [4, "four", "only", None, "d4", None, "p"],
+                [5, "five", "keep", None, None, None, "p"],
+            ],
+            ["ID", "Summary", "secret_s", "secret_late"],
+            [[9, "one", "Open", "y"]],
+            a_indents=[0, 1, 1, 0, 0],
+        )
+        decisions, _ = script.analyze(a, b)
+        new_values = {"gone": None, "rep": "Open", "only": "Open", "keep": "keep", "x": "y"}
+        decisions.values = [dataclasses.replace(v, new_value=new_values[v.a_value]) for v in decisions.values]
+        # 분석한 뒤에 버린 필드: 값 시트에는 행이 남아 있지만 이관하지 않는다
+        decisions.fields = [
+            dataclasses.replace(f, b_col=None, compare=False) if f.a_col == "secret_late" else f
+            for f in decisions.fields
+        ]
+        decisions.matches = [
+            dataclasses.replace(m, action=script.ACTION_EXCLUDE, b_id=9) if m.summary in ("three", "four") else m
+            for m in decisions.matches
+        ][::-1]  # 사용자가 매칭 시트를 정렬한 경우
+        path = self.dir / "result.xlsx"
+        script.write_result(path, a, b, decisions)
+        workbook = load_workbook(path)
+        self.assertEqual(workbook.sheetnames, ["개요", "아이템별", "값 변경", "이관하지 않은 필드"])
+        self.assertEqual(
+            list(workbook["아이템별"].iter_rows(values_only=True)),
+            [
+                tuple(script.RESULT_ITEM_HEADERS),
+                (1, "one", "(최상위)", "업데이트", 9, 2),
+                (2, "two", "one", "신규 생성", None, 3),
+                (3, "three", "one", "이관 제외", None, 4),
+                (4, "four", "(최상위)", "이관 제외", None, 5),
+                (5, "five", "(최상위)", "신규 생성", None, 6),
+            ],
+        )
+        self.assertEqual(
+            list(workbook["값 변경"].iter_rows(values_only=True)),
+            [
+                tuple(script.RESULT_VALUE_HEADERS),
+                ("값 비움", "secret_s", "secret_s", "gone", None, 1, "1"),
+                ("값 바꿈", "secret_s", "secret_s", "rep", "Open", 1, "2"),
+            ],
+        )
+        self.assertEqual(
+            list(workbook["이관하지 않은 필드"].iter_rows(values_only=True)),
+            [tuple(script.RESULT_FIELD_HEADERS), ("secret_late", 1, "1"), ("secret_drop", 1, "1")],
+        )
+        counts = {row[0]: row[1] for row in workbook["개요"].iter_rows(values_only=True) if row[1] is not None}
+        self.assertEqual(
+            counts,
+            {
+                "항목": "건수",
+                "업데이트": 1,
+                "신규 생성": 2,
+                "이관 제외": 2,
+                "값 바꿈": 1,
+                "값 비움": 1,
+                "이관하지 않은 필드": 2,
+            },
+        )
+
     def test_rerun_flags_resolved_duplicate_when_b_candidates_change(self) -> None:
         # 중복을 새로 만듦으로 정해 올린 뒤 B를 다시 내보내면 제안은 여전히 중복이지만 B 후보가 바뀐다
         a_rows = [[1, "secretD"], [2, "secretD"]]
@@ -690,6 +757,7 @@ class DecisionFileTest(unittest.TestCase):
     def test_paths(self) -> None:
         self.assertEqual(script.decision_path(Path("x/secret.xlsx")), Path("x/secret_결정표.xlsx"))
         self.assertEqual(script.upload_path(Path("x/secret.xlsx")), Path("x/secret_B업로드.xlsx"))
+        self.assertEqual(script.result_path(Path("x/secret.xlsx")), Path("x/secret_결과정리.xlsx"))
 
     def written(self) -> Any:
         script.write_decisions(self.path, self.decisions, self.b)
@@ -1133,6 +1201,8 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assert_safe_screen(text)
         self.assertTrue(script.upload_path(a).exists())
+        items = load_workbook(script.result_path(a))["아이템별"]
+        self.assertEqual([c.value for c in items["D"]], ["처리 결과", "업데이트", "신규 생성"])
 
     def test_rerun_analyze_keeps_user_edits(self) -> None:
         a, b = self.make()
@@ -1224,6 +1294,7 @@ class MainTest(unittest.TestCase):
         self.assertIn("매칭: 중복이 남음", text)
         self.assert_safe_screen(text)
         self.assertFalse(script.upload_path(a).exists())
+        self.assertFalse(script.result_path(a).exists())
 
     def test_analyze_screen_shows_hierarchy_line(self) -> None:
         a, b = self.make()
