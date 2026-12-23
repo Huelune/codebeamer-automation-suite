@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -889,6 +890,10 @@ def result_path(a_path: Path) -> Path:
     return a_path.with_name(f"{a_path.stem}_결과정리.xlsx")
 
 
+def failed_path(upload: Path) -> Path:
+    return upload.with_name(f"{upload.stem}_수정실패.xlsx")
+
+
 def write_decisions(path: Path, decisions: Decisions, b: ExportSheet) -> None:
     """결정표를 쓴다. 임시 파일에 쓴 뒤 바꿔 치기 때문에 쓰는 도중 실패해도 기존 파일은 남는다."""
     workbook = Workbook()
@@ -1374,6 +1379,16 @@ class ConvertStats:
     blanked_cells: int
 
 
+def _put_cell(ws: Any, row: int, col: int, value: Any, origin: Any) -> None:
+    """값을 쓰고 origin 칸이 있으면 서식을 옮긴다."""
+    cell = ws.cell(row=row, column=col, value=value)
+    if isinstance(value, str):
+        cell.data_type = "s"  # '='로 시작해도 수식이 되지 않게
+    if origin is not None:
+        for attr in ("font", "fill", "border", "alignment", "number_format", "protection"):
+            setattr(cell, attr, copy(getattr(origin, attr)))
+
+
 def write_upload_file(
     a_path: Path,
     a: ExportSheet,
@@ -1428,17 +1443,9 @@ def write_upload_file(
         assert out_ws is not None
         out_ws.title = source_ws.title
 
-        def put(row: int, col: int, value: Any, origin: Any) -> None:
-            cell = out_ws.cell(row=row, column=col, value=value)
-            if isinstance(value, str):
-                cell.data_type = "s"  # '='로 시작해도 수식이 되지 않게
-            if origin is not None:
-                for attr in ("font", "fill", "border", "alignment", "number_format", "protection"):
-                    setattr(cell, attr, copy(getattr(origin, attr)))
-
         for out_col, (a_col, header, _) in enumerate(columns, start=1):
             origin = source_ws.cell(row=header_row, column=a_col) if a_col is not None else None
-            put(1, out_col, header, origin)
+            _put_cell(out_ws, 1, out_col, header, origin)
             if a_col is not None:
                 width = source_ws.column_dimensions[get_column_letter(a_col)].width
                 if width:
@@ -1469,7 +1476,7 @@ def write_upload_file(
                         elif new_value != key:
                             replaced += 1
                             value = new_value
-                    put(out_row, out_col, value, origin)
+                    _put_cell(out_ws, out_row, out_col, value, origin)
                     if shift and a_col == summary_index and origin is not None:
                         alignment = copy(origin.alignment)
                         alignment.indent = max(0, int(alignment.indent) - shift)
@@ -1632,11 +1639,94 @@ def run_convert(
     return 0
 
 
+NOT_A_REPORT = "실패 보고서가 아닙니다 -> 업로드 파일, 실패 보고서 순서로 적었는지 확인해 주세요"
+MAX_LOCKED_FIELDS = 5
+
+
+def read_locked_items(path: Path) -> tuple[dict[int, list[str]], int]:
+    """앱이 내보낸 실패 보고서에서 상태 때문에 수정이 거절된 {아이템 id: 필드 번호}와 그 밖의 실패 건수를 읽는다."""
+    if not path.is_file():
+        raise MigrationError("실패 보고서 파일을 찾지 못했습니다 -> 경로를 확인해 주세요")
+    try:
+        with readable_xlsx(path, "실패 보고서") as plain:
+            rows = pd.read_excel(plain, sheet_name="실패", dtype=object)
+        errors = rows["오류 요약"]
+    except (KeyError, ValueError, zipfile.BadZipFile) as exc:
+        raise MigrationError(NOT_A_REPORT) from exc
+    locked: dict[int, list[str]] = {}
+    others = 0
+    # 생성만 실패한 보고서에는 대상 아이템 ID 열이 없다
+    for cell, error in zip(rows.get("대상 아이템 ID", [None] * len(rows)), errors, strict=True):
+        item_id = _id_or_none(str(cell).removesuffix(".0"))  # 생성 실패가 섞이면 '101.0'으로 적혀 있다
+        if item_id is None or "not writable" not in str(error):
+            others += 1
+            continue
+        locked[item_id] = re.findall(r"Field with (\d+) id", str(error))
+    return locked, others
+
+
+def run_extract(
+    upload_file: Path, report: Path, sheet: str | int, header_row: int, summary_col: str | None
+) -> int:
+    """업로드 파일에서 상태 때문에 수정이 거절된 아이템의 행만 새 파일로 옮긴다."""
+    locked, others = read_locked_items(report)
+    if not locked:
+        raise MigrationError(
+            "실패 보고서에 상태 때문에 거절된 항목이 없습니다 -> '실패' 시트의 '오류 요약'에서 이유를 확인해 주세요"
+        )
+    with readable_xlsx(upload_file, "업로드") as source:
+        upload = load_export(source, "업로드", sheet, header_row, summary_col)
+        spans = {
+            item_id: range(int(record["_start_excel_row"]), int(record["_end_excel_row"]) + 1)
+            for _, record in upload.records.iterrows()
+            if (item_id := _record_id(upload, record)) in locked
+        }
+        if not spans:
+            raise MigrationError(
+                "업로드 파일에서 실패한 아이템을 하나도 찾지 못했습니다 -> 그때 올린 업로드 파일인지 확인해 주세요"
+            )
+        workbook = load_workbook(source, data_only=True)
+        try:
+            source_ws = ExcelReader._resolve_openpyxl_sheet(workbook, sheet)
+            out = Workbook()
+            out_ws = out.active
+            assert out_ws is not None
+            out_ws.title = source_ws.title
+            summary_at = upload.headers.index(upload.summary_col) + 1
+            for out_row, row in enumerate([header_row, *(row for span in spans.values() for row in span)], start=1):
+                for col in range(1, len(upload.headers) + 1):
+                    origin = source_ws.cell(row=row, column=col)
+                    _put_cell(out_ws, out_row, col, origin.value, origin)
+                # 상위 행이 빠졌으므로 들여쓰기를 남기면 업로드가 계층 오류로 멈춘다. 업데이트는 위치를 바꾸지 않는다
+                cell = out_ws.cell(row=out_row, column=summary_at)
+                alignment = copy(cell.alignment)
+                alignment.indent = 0
+                cell.alignment = alignment
+            _save_workbook(out, failed_path(upload_file))
+        finally:
+            workbook.close()
+    print(f"[추출] 상태 때문에 수정이 거절된 아이템 {len(spans)}건을 담았습니다.")
+    fields = Counter(field for item_id in spans for field in locked[item_id])
+    if fields:
+        shown = ", ".join(f"{field}번 {count}건" for field, count in fields.most_common(MAX_LOCKED_FIELDS))
+        rest = f" 외 {len(fields) - MAX_LOCKED_FIELDS}종류" if len(fields) > MAX_LOCKED_FIELDS else ""
+        print(f"  거절된 필드 번호: {shown}{rest}")
+    if others:
+        print(f"  다른 이유로 실패해 뺀 항목: {others}건")
+    if missing := len(locked) - len(spans):
+        print(f"  경고: 업로드 파일에서 찾지 못한 아이템 {missing}건 -> 그때 올린 업로드 파일인지 확인해 주세요")
+    print("업로드 파일과 같은 폴더에 이름이 '_수정실패.xlsx'로 끝나는 파일(헤더 행 1)을 만들었습니다.")
+    print("다음: 배치 작업의 '기존 수정'으로 올립니다. 3번(Summary)이면 매핑 표에서 Summary의 '수정'을 끄세요.")
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     a_path, b_path = Path(args.a_file), Path(args.b_file)
     if args.header_row < 1:
         raise MigrationError("--header-row는 1 이상이어야 합니다 -> 헤더가 있는 행 번호를 적어 주세요")
     sheet: str = args.sheet  # 이름을 먼저, 없으면 순번으로 찾는다(_resolve_openpyxl_sheet)
+    if args.command == "extract":
+        return run_extract(a_path, b_path, sheet, args.header_row, args.summary_column)
     if args.command == "convert" and not decision_path(a_path).exists():
         raise MigrationError(NO_DECISIONS)
     with contextlib.ExitStack() as stack:  # DRM 문서의 임시 사본은 명령이 끝날 때까지 둔다
@@ -1671,9 +1761,9 @@ class QuietArgumentParser(argparse.ArgumentParser):
 def main(argv: list[str] | None = None) -> int:
     clear_screen()
     parser = QuietArgumentParser(description="트래커 A의 내보내기로 B 업로드 파일을 만든다")
-    parser.add_argument("command", choices=["analyze", "convert"])
-    parser.add_argument("a_file")
-    parser.add_argument("b_file")
+    parser.add_argument("command", choices=["analyze", "convert", "extract"])
+    parser.add_argument("a_file", help="A 내보내기. extract에서는 그때 올린 업로드 파일")
+    parser.add_argument("b_file", help="B 내보내기. extract에서는 앱에서 내보낸 실패 보고서")
     parser.add_argument("--sheet", default="0")
     parser.add_argument("--header-row", type=int, default=1)
     parser.add_argument("--summary-column")
