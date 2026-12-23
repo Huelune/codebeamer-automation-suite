@@ -34,6 +34,7 @@ from .baseline_cache import BaselineItemCache
 from .settings_store import CREDENTIAL_STORAGE_LOCAL
 from .settings_store import CREDENTIAL_STORAGE_NONE
 from .settings_store import CREDENTIAL_STORAGE_OS
+from .settings_store import ConnectionFileError
 from .settings_store import ConnectionProfile
 from .settings_store import GuiSettings
 from .settings_store import GuiSettingsStore
@@ -273,6 +274,14 @@ class SettingsCenterPage(QWidget):
         state_row.addWidget(self.profile_state_label, 1)
         state_row.addWidget(self.profile_activate_button)
         selector_layout.addLayout(state_row)
+        file_row = QHBoxLayout()
+        file_row.setSpacing(7)
+        self.connection_import_button = QPushButton("파일에서 가져오기")
+        self.connection_export_button = QPushButton("파일로 내보내기")
+        file_row.addWidget(self.connection_import_button)
+        file_row.addWidget(self.connection_export_button)
+        file_row.addStretch(1)
+        selector_layout.addLayout(file_row)
         layout.addWidget(selector_card)
 
         details_card, details_layout = self._new_card(page)
@@ -328,6 +337,8 @@ class SettingsCenterPage(QWidget):
         self.profile_add_button.clicked.connect(self.add_profile)
         self.profile_remove_button.clicked.connect(self._request_remove_profile)
         self.profile_activate_button.clicked.connect(self.activate_selected_profile)
+        self.connection_import_button.clicked.connect(self._choose_connection_import_path)
+        self.connection_export_button.clicked.connect(self._choose_connection_export_path)
         self.profile_name_edit.textChanged.connect(self._profile_fields_changed)
         self.base_url_edit.textChanged.connect(self._profile_fields_changed)
         self.username_edit.textChanged.connect(self._profile_fields_changed)
@@ -455,8 +466,8 @@ class SettingsCenterPage(QWidget):
         card_layout.addWidget(self.migration_label)
         action_row = QHBoxLayout()
         action_row.setSpacing(7)
-        self.import_button = QPushButton("설정 가져오기")
-        self.export_button = QPushButton("설정 내보내기")
+        self.import_button = QPushButton("전체 설정 가져오기")
+        self.export_button = QPushButton("전체 설정 내보내기")
         action_row.addWidget(self.import_button)
         action_row.addWidget(self.export_button)
         action_row.addStretch(1)
@@ -646,6 +657,7 @@ class SettingsCenterPage(QWidget):
                 self.server_wiki_html_checkbox,
                 self.profile_remove_button,
                 self.profile_activate_button,
+                self.connection_export_button,
             ):
                 widget.setEnabled(enabled)
             self.profile_activate_button.setEnabled(
@@ -722,7 +734,9 @@ class SettingsCenterPage(QWidget):
 
     def add_profile(self) -> None:
         ordinal = len(self.draft_settings.profiles) + 1
-        profile = ConnectionProfile(name=f"새 연결 {ordinal}")
+        self._append_profile(ConnectionProfile(name=f"새 연결 {ordinal}"))
+
+    def _append_profile(self, profile: ConnectionProfile) -> None:
         self.draft_settings.profiles.append(profile)
         if not self.draft_settings.active_profile_id:
             self.draft_settings.active_profile_id = profile.profile_id
@@ -730,6 +744,66 @@ class SettingsCenterPage(QWidget):
         self._refresh_profile_combo()
         self._load_selected_profile_controls()
         self._mark_dirty("connection")
+
+    def import_connection_from_path(self, path: Path) -> None:
+        """받은 연결 설정 파일을 새 프로필로 더한다. 있던 프로필은 건드리지 않는다."""
+        profile = self.settings_store.import_connection_profile(Path(path))
+        taken_names = {item.name for item in self.draft_settings.profiles}
+        base_name = profile.name
+        ordinal = 2
+        while profile.name in taken_names:
+            profile.name = f"{base_name} ({ordinal})"
+            ordinal += 1
+        self._append_profile(profile)
+        message = (
+            f"'{profile.name}' 프로필을 가져왔습니다. Username과 Password를 넣고 "
+            "연결 테스트, 저장, 적용을 차례로 누르세요."
+        )
+        if self.draft_settings.offline_mode:
+            message += " 테스트 모드가 켜져 있으면 이 연결을 쓰지 않으니 테스트 모드를 먼저 끄세요."
+        self.status_label.setText(message)
+
+    def export_connection_to_path(self, path: Path) -> None:
+        profile = self._selected_profile()
+        if profile is None or not profile.base_url.strip():
+            raise ConnectionFileError("내보낼 프로필의 Base URL을 먼저 넣으세요.")
+        self.settings_store.export_connection_profile(Path(path), profile)
+        self.status_label.setText(
+            f"'{profile.name}' 연결 설정을 파일로 저장했습니다. Username과 Password는 담지 않았습니다. "
+            "서버 주소가 들어 있으니 사내 채널로만 전달하세요."
+        )
+
+    def _choose_connection_import_path(self) -> None:
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "연결 설정 파일 가져오기",
+            str(Path.home()),
+            "연결 설정 파일 (*.json);;All Files (*)",
+        )
+        if not selected:
+            return
+        try:
+            self.import_connection_from_path(Path(selected))
+        except ConnectionFileError as exc:
+            self.status_label.setText(f"연결 설정 가져오기 실패: {exc}")
+
+    def _choose_connection_export_path(self) -> None:
+        profile = self._selected_profile()
+        if profile is None or not profile.base_url.strip():
+            self.status_label.setText("내보낼 프로필의 Base URL을 먼저 넣으세요.")
+            return
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "연결 설정 파일로 내보내기",
+            str(Path.home() / "codebeamer-connection.json"),
+            "연결 설정 파일 (*.json);;All Files (*)",
+        )
+        if not selected:
+            return
+        try:
+            self.export_connection_to_path(Path(selected))
+        except ConnectionFileError as exc:
+            self.status_label.setText(f"연결 설정 내보내기 실패: {exc}")
 
     def _request_remove_profile(self) -> None:
         profile = self._selected_profile()
