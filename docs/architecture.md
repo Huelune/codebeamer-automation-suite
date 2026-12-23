@@ -146,7 +146,7 @@
 - option 해석과 적용: `src/wizard_option_resolution.py`
 - create payload와 `TableFieldValue` 구성: `src/wizard_item_builder.py`
 - payload dataframe cache와 preview: `src/wizard_payload_cache.py`
-- update/upsert 대상 판정과 기존 item 병합: `src/wizard_update_payload.py`
+- update/upsert 대상 판정과 수정 요청(바꾸는 필드만) 조립: `src/wizard_update_payload.py`
 - 업로드 실행과 결과 저장: `src/wizard_operations.py`
 
 `CodebeamerUploadWizard` 는 option 해석, create payload 구성, update payload 구성,

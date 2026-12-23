@@ -546,10 +546,6 @@ class OfflineGuiClient:
         del tracker_id, payload, parent_item_id
         raise RuntimeError("테스트 모드에서는 실제 업로드를 실행할 수 없습니다. Dry Run만 사용해야 합니다.")
 
-    def update_item(self, item_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-        del item_id, payload
-        raise RuntimeError("테스트 모드에서는 업데이트를 실행할 수 없습니다. Dry Run만 사용해야 합니다.")
-
     def update_item_fields(
         self,
         item_id: int,

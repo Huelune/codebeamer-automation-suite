@@ -92,7 +92,7 @@ CLEARABLE_MAPPING = {
 
 class RecordingClient:
     def __init__(self) -> None:
-        self.update_item_calls: list[tuple[int, dict[str, Any]]] = []
+        self.update_item_calls: list[tuple[int, list[dict[str, Any]]]] = []
         self.create_item_calls: list[dict[str, Any]] = []
 
     def get_tracker_schema(self, tracker_id: int):
@@ -108,8 +108,8 @@ class RecordingClient:
             "customFields": [{"fieldId": 10, "name": "Note", "type": "TextFieldValue", "value": "기존 비고"}],
         }
 
-    def update_item(self, item_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-        self.update_item_calls.append((int(item_id), dict(payload)))
+    def update_item_fields(self, item_id: int, field_values: list[dict[str, Any]]) -> dict[str, Any]:
+        self.update_item_calls.append((int(item_id), list(field_values)))
         return {"id": int(item_id)}
 
     def create_item(self, tracker_id: int, payload: dict[str, Any], parent_item_id: int | None = None):
@@ -155,8 +155,12 @@ def _blank_row(item_id: int | None, summary: str | None) -> dict[str, Any]:
     return {"id": item_id, "요약": summary, **dict.fromkeys(CLEARABLE_MAPPING)}
 
 
-def _custom_field(payload: dict[str, Any], field_id: int) -> dict[str, Any] | None:
-    return next((field for field in payload.get("customFields", []) if field.get("fieldId") == field_id), None)
+def _sent_fields(client: RecordingClient) -> dict[int, dict[str, Any]]:
+    """첫 수정 요청에 실린 필드. 같은 필드가 두 번 실리면 실패한다."""
+    field_values = client.update_item_calls[0][1]
+    sent = {field["fieldId"]: field for field in field_values}
+    assert len(sent) == len(field_values), field_values
+    return sent
 
 
 class BlankClearOnUpdateTest(unittest.TestCase):
@@ -167,12 +171,10 @@ class BlankClearOnUpdateTest(unittest.TestCase):
 
         wizard.update_items(dry_run=False)
 
-        payload = client.update_item_calls[0][1]
-        self.assertEqual(payload["description"], "")
-        self.assertEqual(payload["versions"], [])
-        self.assertIsNone(payload["startDate"])
-        self.assertEqual(payload["name"], "기존-101")
         expected = {
+            2: {"type": "WikiTextFieldValue", "value": ""},
+            3: {"type": "ChoiceFieldValue", "values": []},
+            4: {"type": "DateFieldValue", "value": None},
             10: {"type": "TextFieldValue", "value": ""},
             11: {"type": "WikiTextFieldValue", "value": ""},
             12: {"type": "IntegerFieldValue", "value": None},
@@ -182,13 +184,10 @@ class BlankClearOnUpdateTest(unittest.TestCase):
             16: {"type": "ChoiceFieldValue", "values": []},
             1000: {"type": "TableFieldValue", "values": []},
         }
+        sent = _sent_fields(client)
+        self.assertEqual(set(sent), set(expected))
         for field_id, shape in expected.items():
-            field = _custom_field(payload, field_id)
-            self.assertIsNotNone(field, field_id)
-            assert field is not None
-            self.assertEqual({key: field[key] for key in shape}, shape, field_id)
-        # 기존 비고는 같은 fieldId 로 한 번만 남는다.
-        self.assertEqual([field["fieldId"] for field in payload["customFields"]].count(10), 1)
+            self.assertEqual({key: sent[field_id][key] for key in shape}, shape, field_id)
 
     def test_only_chosen_columns_are_cleared(self) -> None:
         client = RecordingClient()
@@ -201,11 +200,10 @@ class BlankClearOnUpdateTest(unittest.TestCase):
 
         wizard.update_items(dry_run=False)
 
-        payload = client.update_item_calls[0][1]
-        self.assertEqual(payload["description"], "기존 설명")  # 고르지 않은 열은 비어 있어도 그대로다
-        # 표는 연결한 열을 모두 골라야 비운다
-        self.assertEqual({field["fieldId"] for field in payload["customFields"]}, {10, 12})
-        self.assertEqual(_custom_field(payload, 10)["value"], "")  # type: ignore[index]
+        sent = _sent_fields(client)
+        # 고르지 않은 열은 비어 있어도 보내지 않는다. 표는 연결한 열을 모두 골라야 비운다.
+        self.assertEqual(set(sent), {1, 10, 12})
+        self.assertEqual(sent[10]["value"], "")
         self.assertEqual(wizard.state.payload_df["_blank_clear_count"].tolist(), [2])
 
     def test_no_chosen_column_keeps_existing_values(self) -> None:
@@ -219,14 +217,7 @@ class BlankClearOnUpdateTest(unittest.TestCase):
 
         wizard.update_items(dry_run=False)
 
-        payload = client.update_item_calls[0][1]
-        self.assertEqual(payload["description"], "기존 설명")
-        self.assertNotIn("versions", payload)
-        self.assertNotIn("startDate", payload)
-        self.assertEqual(
-            payload["customFields"],
-            [{"fieldId": 10, "name": "Note", "type": "TextFieldValue", "value": "기존 비고"}],
-        )
+        self.assertEqual(set(_sent_fields(client)), {1})
         self.assertEqual(wizard.state.payload_df["_blank_clear_count"].tolist(), [0])
 
     def test_filled_cells_and_defaults_are_not_cleared(self) -> None:
@@ -241,10 +232,10 @@ class BlankClearOnUpdateTest(unittest.TestCase):
 
         wizard.update_items(dry_run=False)
 
-        payload = client.update_item_calls[0][1]
-        self.assertEqual(_custom_field(payload, 10)["value"], "새 비고")  # type: ignore[index]
-        self.assertEqual(_custom_field(payload, 16)["values"][0]["id"], 2)  # type: ignore[index]
-        self.assertEqual(len(_custom_field(payload, 1000)["values"]), 1)  # type: ignore[arg-type,index]
+        sent = _sent_fields(client)
+        self.assertEqual(sent[10]["value"], "새 비고")
+        self.assertEqual(sent[16]["values"][0]["id"], 2)
+        self.assertEqual(len(sent[1000]["values"]), 1)
         self.assertEqual(wizard.state.payload_df["_blank_clear_count"].tolist(), [0])
 
     def test_columns_outside_update_scope_and_create_rows_are_not_cleared(self) -> None:
@@ -268,8 +259,11 @@ class BlankClearOnUpdateTest(unittest.TestCase):
         create_payload, update_payload = payload_df["payload_json"].tolist()
         self.assertNotIn("customFields", create_payload)
         self.assertEqual(
-            update_payload["customFields"],
-            [{"fieldId": 10, "name": "Note", "type": "TextFieldValue", "value": ""}],
+            update_payload["fieldValues"],
+            [
+                {"fieldId": 1, "name": "Summary", "type": "TextFieldValue", "value": "REQ-101"},
+                {"fieldId": 10, "name": "Note", "type": "TextFieldValue", "value": ""},
+            ],
         )
 
     def test_mandatory_status_and_unknown_types_are_refused(self) -> None:

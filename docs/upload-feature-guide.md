@@ -55,10 +55,14 @@ GUI 경로의 호출 순서:
 
 ### 수정 payload 구성
 
-- 행에서 수정 범위에 해당하는 필드만 모아 부분 payload를 만듭니다.
-- 업로드 직전에 `GET /v3/items/{id}`로 기존 아이템을 읽어(세션 내 cache) 부분 payload를 덮어씌운 전체
-  payload를 만들고 `PUT /v3/items/{id}`로 보냅니다. custom field는 `fieldId`(없으면 이름) 기준으로
-  해당 field만 교체하고 나머지는 기존 값을 유지합니다.
+- 행에서 수정 범위에 해당하고 값이 있는 필드(기본값, 빈칸이면 지우기 포함)만 모아
+  `{"fieldValues": [...]}`를 만들고 `PUT /v3/items/{id}/fields`로 보냅니다. 서버는 적은 필드만 바꾸고
+  나머지는 그대로 둡니다. 기본 필드(이름, 설명, 상태 등)도 schema의 필드 번호와 `valueModel`로 적습니다.
+- 아이템 전체를 바꾸는 `PUT /v3/items/{id}`는 쓰지 않습니다. 매핑하지 않은 필드까지 다시 보내게 되어, 쓸 수
+  없는 필드가 하나만 있어도 서버가 `Field with N id is not writable`로 수정을 거절합니다.
+- 업로드 직전에 `GET /v3/items/{id}`로 기존 아이템을 읽는(세션 내 cache) 것은 tracker 확인과, 표에서 매핑하지
+  않은 열의 기존 값을 채우는 데만 씁니다.
+- 보낼 필드가 하나도 없는 행은 요청 없이 성공으로 기록합니다.
 - 조회한 아이템의 tracker가 현재 선택한 tracker와 다르면 `UPDATE_ITEM_TRACKER_MISMATCH`로 막습니다.
 - 검증 단계와 파일 준비 단계에서는 수정 대상 아이템을 조회하지 않습니다. 따라서 조회 실패
   (`UPDATE_ITEM_FETCH_FAILED`)와 tracker 불일치는 실제 업로드 단계에서 실패로 드러납니다.
@@ -82,10 +86,9 @@ GUI 경로의 호출 순서:
 - 빈 값 모양은 작업공간 일괄 수정의 값 비우기(`src/gui/tracker_bulk_update.py`)와 같습니다.
   - 사용자 정의 필드: 선택·참조·TableField는 `values: []`, 정수·소수·불리언·날짜는 `value: null`,
     텍스트·위키 텍스트는 `value: ""`
-  - 기본 필드: 참조 목록(`assignedTo`, `versions` 등)은 `[]`, 글자(`description` 등)는 `""`, 날짜·숫자·
-    단일 참조는 `null`
+  - 기본 필드: 참조(`assignedTo`, `versions` 등)는 `values: []`, 글자(`description` 등)는 `value: ""`,
+    날짜·숫자는 `value: null`
 - 화면을 거치지 않고 체크할 수 없는 필드가 넘어오면 그 행을 `BLANK_CLEAR_NOT_ALLOWED`로 막습니다.
-- 빈 값은 부분 payload에 넣고, 업로드 직전 기존 아이템과 병합할 때 같은 `fieldId`의 기존 값을 바꿉니다.
 - 고른 Excel 열은 업로드 설정(preset)에 `clear_blank_columns`로 저장합니다. 이 키가 없는 예전 preset은 고른
   열이 없는 것으로 읽습니다.
 
@@ -202,7 +205,7 @@ GUI 경로의 호출 순서:
 | 동작 | 호출 |
 | --- | --- |
 | 생성 | `POST /v3/trackers/{trackerId}/items` (부모가 있으면 `parentItemId` query) |
-| 수정 | `PUT /v3/items/{itemId}` (기존 아이템을 읽어 병합한 전체 payload) |
+| 수정 | `PUT /v3/items/{itemId}/fields` (이 행이 바꾸는 필드만) |
 | 수정 전 조회, `parent` 목적지 확인 | `GET /v3/items/{itemId}` |
 
 - 모든 요청은 rate limit(429 또는 rate limit 문구)일 때만 재시도합니다. 그 밖의 실패는 재시도하지
@@ -324,7 +327,7 @@ Dry Run만 실행할 수 있습니다.
 - `parent` 열로 정한 목적지 아래에 실서버가 실제로 만들어 주는지
 - 구형 Excel 형식(`xlwings` 경로)의 읽기와 들여쓰기 판단
 - `Status`를 생성 payload에 직접 넣을 때 workflow 전이 제약에 걸리는지(조사 정리 문서에 TODO로 남아 있음)
-- 수정 PUT에 기존 아이템 전체를 병합해 보낼 때 서버가 읽기 전용 속성을 어떻게 처리하는지
+- 기본 필드 가운데 이름(Summary)·설명·상태 밖의 필드를 `PUT /v3/items/{itemId}/fields`로 고칠 때의 서버 응답
 - 중단 요청 시 진행 중이던 요청이 서버에 반영됐는지의 판단(코드는 끝날 때까지 기다리기만 함)
 - CLI 경로의 세부 대화 흐름(create 호출과 산출물 저장만 확인)
 - 위 테스트 목록의 세부 단언과 이번 시점의 테스트 통과 여부(이번 작업에서는 테스트를 실행하지 않음)

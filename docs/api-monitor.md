@@ -36,7 +36,7 @@ API 모니터는 온라인 모드에서 발생하는 Codebeamer HTTP 호출의 �
 표에는 다음 메타데이터만 표시합니다.
 
 - 시작 시각
-- `get_item`, `update_item` 같은 제어된 요청 종류
+- `get_item`, `update_item_fields` 같은 제어된 요청 종류
 - HTTP method
 - 식별자가 제거된 API 경로
 - status code

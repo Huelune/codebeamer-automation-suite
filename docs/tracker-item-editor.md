@@ -16,8 +16,8 @@
 | Status 필드 변경 | `PUT /v3/items/{itemId}/fields`의 Status `ChoiceFieldValue` | `TrackerItemEditorService.change_status_field()` |
 | 아이템 삭제 | `DELETE /v3/items/{itemId}` | `CodebeamerClient.delete_item()` |
 
-전체 리소스용 `PUT /v3/items/{itemId}`는 요청 본문에 없는 상태를 지울 수 있으므로 작업공간 편집에서는
-사용하지 않습니다. PTC 문서가 안내하는 `fieldValues` 부분 업데이트만 사용합니다.
+전체 리소스용 `PUT /v3/items/{itemId}`는 요청 본문에 없는 상태를 지울 수 있으므로 작업공간 편집과 배치
+업로드 모두 사용하지 않습니다. PTC 문서가 안내하는 `fieldValues` 부분 업데이트만 사용합니다.
 
 참고:
 

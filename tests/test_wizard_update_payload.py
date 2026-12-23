@@ -24,23 +24,6 @@ class WizardUpdatePayloadServiceTest(unittest.TestCase):
     def test_parse_update_item_id_accepts_excel_integer_float(self) -> None:
         self.assertEqual(self.service._parse_update_item_id(123.0), 123)
 
-    def test_merge_custom_fields_preserves_unmodified_existing_fields(self) -> None:
-        merged = self.service._merge_custom_fields(
-            [
-                {"fieldId": 1, "value": "old"},
-                {"fieldId": 2, "value": "preserved"},
-            ],
-            [{"fieldId": 1, "value": "new"}],
-        )
-
-        self.assertEqual(
-            merged,
-            [
-                {"fieldId": 1, "value": "new"},
-                {"fieldId": 2, "value": "preserved"},
-            ],
-        )
-
     def test_upsert_update_below_new_parent_is_blocked(self) -> None:
         source_df = pd.DataFrame(
             [
@@ -61,7 +44,7 @@ class WizardUpdatePayloadServiceTest(unittest.TestCase):
                     "_row_id": 2,
                     "_operation": "update",
                     "payload_status": PayloadStatus.READY.value,
-                    "payload_json": {"id": 20},
+                    "payload_json": {"fieldValues": []},
                     "payload_error": None,
                 },
             ]

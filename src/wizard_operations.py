@@ -623,13 +623,12 @@ class WizardOperationMixin(_WizardOperationMixinSiblings):
                         "item_id": target_item_id,
                     })
 
-                if dry_run:
+                field_values = row["payload_json"]["fieldValues"]
+                # 바꿀 값이 하나도 없는 행은 보낼 내용이 없다.
+                if dry_run or not field_values:
                     result = {"id": target_item_id}
                 else:
-                    result = self.client.update_item(
-                        target_item_id,
-                        row["payload_json"],
-                    )
+                    result = self.client.update_item_fields(target_item_id, field_values)
 
                 success_logs.append({
                     "_row_id": row_id,
