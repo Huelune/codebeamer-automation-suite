@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from itertools import zip_longest
 from typing import Any
 from typing import Literal
 from typing import overload
 
 import pandas as pd
 
+from .models import FieldValueType
 from .models import PayloadStatus
+from .upload_policy import scope_applies_to_operation
 
 
 class WizardUpdatePayloadService:
@@ -402,6 +405,51 @@ class WizardUpdatePayloadService:
 
         return merged_fields
 
+    def _fill_unmapped_table_cells(self, updated_fields: list[dict[str, Any]], existing_fields: Any) -> None:
+        """수정할 표에서 수정 범위로 매핑하지 않은 열에 기존 표의 같은 줄 값을 채우고 빈 줄을 뺀다.
+
+        표는 통째로 바뀐다. 매핑하지 않은 열을 빼고 보내면 서버는 그 값을 지우는 것으로 보고, 잠긴 열이면
+        수정을 거절한다. 줄은 순서로 짝짓고, Excel보다 긴 기존 표의 남는 줄도 그 열의 값은 남긴다.
+        """
+        if self.state.schema_df is None:
+            return
+        mapped_columns = {
+            (info["table_field_name"], info["column_name"])
+            for df_col, info in self.state.table_field_mapping.items()
+            if scope_applies_to_operation(
+                self.state.selected_mapping_modes.get(df_col),
+                "update",
+                upload_mode=self.state.upload_mode,
+            )
+        }
+        for table_field in updated_fields:
+            if table_field.get("type") != FieldValueType.TABLE.value:
+                continue
+            table_schema = self.state.schema_df[self.state.schema_df["field_name"] == table_field["name"]].iloc[0]
+            unmapped_ids = {
+                column.get("id")
+                for column in table_schema["table_columns"]
+                if (table_field["name"], column.get("name")) not in mapped_columns
+            }
+            existing_rows = next(
+                (
+                    field.get("values")
+                    for field in existing_fields or []
+                    if self._custom_field_key(field) == self._custom_field_key(table_field)
+                ),
+                None,
+            )
+            kept_rows = [
+                [cell for cell in table_row if cell.get("fieldId") in unmapped_ids]
+                for table_row in existing_rows or []
+            ]
+            no_cells: list[dict[str, Any]] = []
+            table_field["values"] = [
+                [*new_cells, *kept_cells]
+                for new_cells, kept_cells in zip_longest(table_field["values"], kept_rows, fillvalue=no_cells)
+                if new_cells or any(cell.get("value") not in (None, "") or cell.get("values") for cell in kept_cells)
+            ]
+
     def _build_update_row_payload(
         self,
         row: pd.Series,
@@ -437,6 +485,7 @@ class WizardUpdatePayloadService:
         cleared_count = len(builtin_clears) + len(custom_clears)
 
         if not fetch_existing_item:
+            self._fill_unmapped_table_cells(partial_payload.get("customFields", []), None)
             partial_payload["id"] = int(target_item_id)
             return int(target_item_id), partial_payload, cleared_count
 
@@ -464,6 +513,7 @@ class WizardUpdatePayloadService:
                 ),
             )
         merged_payload = deepcopy(existing_item)
+        self._fill_unmapped_table_cells(partial_payload.get("customFields", []), merged_payload.get("customFields"))
 
         for payload_key, payload_value in partial_payload.items():
             if payload_key == "customFields":

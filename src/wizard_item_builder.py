@@ -765,8 +765,8 @@ class WizardItemBuilderService:
     ) -> list[TableFieldValue]:
         """현재 행에서 TableField 값들을 모아 custom field payload로 만든다.
 
-        일반 필드처럼 열마다 생성/수정 사용 범위를 따른다. 수정은 기존 표를 이 값으로 통째로 바꾸므로
-        한 표의 일부 열만 보내면 나머지 열은 빈칸이 된다.
+        일반 필드처럼 열마다 생성/수정 사용 범위를 따른다. 수정은 기존 표의 같은 줄과 합치므로 빈 줄도
+        빈 목록으로 자리를 남기고, 합칠 때 뺀다(`WizardUpdatePayloadService._fill_unmapped_table_cells`).
         """
         custom_fields: list[TableFieldValue] = []
         if not self.state.table_field_mapping or self.state.schema_df is None:
@@ -836,11 +836,10 @@ class WizardItemBuilderService:
                     }
                     row_fields.append(_build_field_value(field_info, cell_value))
 
-                if row_fields:
+                if row_fields or operation == "update":
                     values.append(row_fields)
 
-            # 수정은 기존 표를 이 행들로 통째로 바꾼다. 매핑하지 않은 열은 빈칸이 된다(검증 화면에서 표마다 안내).
-            if values:
+            if any(values):
                 custom_fields.append(
                     TableFieldValue(
                         field_id=table_fields_by_name[tf_name]["field_id"],

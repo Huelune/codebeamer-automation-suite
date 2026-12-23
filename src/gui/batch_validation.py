@@ -640,7 +640,7 @@ class BatchValidationService:
     ) -> pd.DataFrame:
         """수정 범위에 표의 일부 열만 매핑하면, 표마다 안내 한 줄을 만든다.
 
-        수정은 기존 표를 Excel 값으로 통째로 바꾸므로 매핑하지 않은 열은 빈칸이 된다. 막지는 않는다.
+        매핑하지 않은 열은 기존 표의 같은 줄 값을 그대로 두므로 줄 순서가 다르면 다른 줄에 붙는다. 막지는 않는다.
         """
         issue_columns = [
             "severity",
@@ -695,10 +695,13 @@ class BatchValidationService:
                 "field": table_name,
                 "raw_value": "",
                 "message": (
-                    f"수정하는 행의 {table_name} 표는 기존 표를 Excel 값으로 통째로 바꿉니다. "
-                    f"매핑하지 않은 열({', '.join(missing_columns)})은 빈칸이 됩니다."
+                    f"{table_name} 표를 수정할 때 매핑하지 않은 열({', '.join(missing_columns)})은 "
+                    "기존 값을 그대로 둡니다. Excel의 줄은 기존 표의 줄과 순서대로 짝짓습니다."
                 ),
-                "action": "의도한 동작이면 그대로 진행하세요. 기존 값을 남기려면 그 열도 Excel에 넣어 매핑하세요.",
+                "action": (
+                    "줄 순서가 기존 표와 같은지 확인하세요. "
+                    "그 열도 바꾸거나 비우려면 Excel에 넣어 매핑하세요."
+                ),
             })
         return pd.DataFrame(issues, columns=issue_columns)
 

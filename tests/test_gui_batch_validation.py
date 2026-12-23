@@ -103,7 +103,7 @@ class BatchValidationServiceTest(unittest.TestCase):
         )
 
     def test_partial_table_update_is_one_notice_per_table(self) -> None:
-        """수정 범위에 일부 열만 있으면 막지 않고 표마다 안내 한 줄로 빠지는 열을 알린다."""
+        """수정 범위에 일부 열만 있으면 막지 않고 표마다 안내 한 줄로 그대로 두는 열을 알린다."""
         issue_df = BatchValidationService._build_partial_table_update_issue_df(
             self._three_column_table_schema(),
             {"Steps.Action": "Steps", "Steps.Note": "Steps"},
@@ -115,7 +115,7 @@ class BatchValidationServiceTest(unittest.TestCase):
         self.assertEqual(issue_df.iloc[0]["severity"], "안내")
         self.assertEqual(issue_df.iloc[0]["row_id"], "")
         self.assertEqual(issue_df.iloc[0]["column"], "Steps.Action")
-        self.assertIn("Expected, Note", issue_df.iloc[0]["message"])
+        self.assertIn("매핑하지 않은 열(Expected, Note)은 기존 값을 그대로 둡니다", issue_df.iloc[0]["message"])
 
     def test_partial_table_notice_skips_full_unmapped_and_create_only(self) -> None:
         schema_df = self._three_column_table_schema()
