@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import tempfile
 import unittest
 from pathlib import Path
 
+from src.gui.settings_store import CONNECTION_FILE_FORMAT
+from src.gui.settings_store import CONNECTION_FILE_MAX_BYTES
+from src.gui.settings_store import CONNECTION_FILE_VERSION
 from src.gui.settings_store import CREDENTIAL_STORAGE_LOCAL
 from src.gui.settings_store import CREDENTIAL_STORAGE_NONE
 from src.gui.settings_store import CREDENTIAL_STORAGE_OS
 from src.gui.settings_store import MAX_RECENT_TRACKERS
 from src.gui.settings_store import AppSettings
+from src.gui.settings_store import ConnectionFileError
 from src.gui.settings_store import ConnectionProfile
 from src.gui.settings_store import GuiSettings
 from src.gui.settings_store import GuiSettingsStore
@@ -747,3 +752,117 @@ class GuiAppSettingsStoreTest(unittest.TestCase):
             store.export_app_settings(export_path)
             exported = json.loads(export_path.read_text(encoding="utf-8"))
             self.assertNotIn("workspace_recent_trackers", exported)
+
+
+class ConnectionFileTest(unittest.TestCase):
+    def _store(self, root: Path) -> GuiSettingsStore:
+        return GuiSettingsStore(root, credential_store=_FakeCredentialStore())
+
+    def _valid_payload(self, **overrides: object) -> bytes:
+        payload: dict[str, object] = {
+            "format": CONNECTION_FILE_FORMAT,
+            "version": 1,
+            "profile": {"name": "업무 서버", "base_url": "https://codebeamer.example.com/cb"},
+        }
+        payload.update(overrides)
+        return json.dumps(payload).encode("utf-8")
+
+    def test_round_trip_keeps_only_name_url_and_wiki_and_leaks_no_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = self._store(Path(tmp_dir))
+            source = ConnectionProfile(
+                profile_id="secret-profile-id",
+                name="업무 서버",
+                base_url="https://codebeamer.example.com/cb",
+                username="secret-user",
+                password="secret",
+                credential_storage=CREDENTIAL_STORAGE_OS,
+                server_wiki_html_enabled=True,
+                validated_signature="secret-signature",
+                validated_at="secret-time",
+            )
+            path = Path(tmp_dir) / "connection.json"
+
+            with self.assertLogs(level="DEBUG") as captured:
+                logging.getLogger(__name__).debug("assertLogs는 기록이 하나 이상 있어야 한다")
+                store.export_connection_profile(path, source)
+                imported = store.import_connection_profile(path)
+
+            serialized = path.read_text(encoding="utf-8")
+            self.assertNotIn("secret", serialized)
+            self.assertNotIn("secret", "\n".join(captured.output))
+            self.assertEqual(json.loads(serialized)["version"], CONNECTION_FILE_VERSION)
+            self.assertEqual(imported.name, "업무 서버")
+            self.assertEqual(imported.base_url, "https://codebeamer.example.com/cb")
+            self.assertTrue(imported.server_wiki_html_enabled)
+            self.assertEqual((imported.username, imported.password), ("", ""))
+            self.assertNotEqual(imported.profile_id, source.profile_id)
+            self.assertEqual(imported.credential_storage, CREDENTIAL_STORAGE_LOCAL)
+            self.assertEqual(imported.validated_signature, "")
+
+    def test_hand_edited_file_with_bom_and_credentials_reads_only_known_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "connection.json"
+            profile = {
+                "name": "  ",
+                "base_url": " http://codebeamer.example.com/cb ",
+                "username": "secret-user",
+                "password": "secret",
+                "server_wiki_html_enabled": "yes",
+            }
+            path.write_bytes(b"\xef\xbb\xbf" + self._valid_payload(profile=profile, extra=1))
+
+            imported = self._store(Path(tmp_dir)).import_connection_profile(path)
+
+            self.assertEqual(imported.name, "가져온 연결")
+            self.assertEqual(imported.base_url, "http://codebeamer.example.com/cb")
+            self.assertFalse(imported.server_wiki_html_enabled)
+            self.assertEqual((imported.username, imported.password), ("", ""))
+
+    def test_invalid_files_are_rejected_without_paths_or_values_in_message(self) -> None:
+        not_connection = "연결 설정 파일이 아닙니다"
+        bad_version = "버전 정보가 잘못"
+        bad_url = "Base URL"
+        cases = {
+            "not json": (b"{secret", not_connection),
+            "not utf-8": (b"\xff\xfe secret", not_connection),
+            "json list": (b'["secret"]', not_connection),
+            "full settings export": (b'{"version": 4, "profiles": []}', not_connection),
+            "too large": (b" " * (CONNECTION_FILE_MAX_BYTES + 1), not_connection),
+            "missing version": (self._valid_payload(version=None), bad_version),
+            "text version": (self._valid_payload(version="1"), bad_version),
+            "bool version": (self._valid_payload(version=True), bad_version),
+            "zero version": (self._valid_payload(version=0), bad_version),
+            "newer version": (self._valid_payload(version=2), "프로그램을 업데이트"),
+            "missing profile": (self._valid_payload(profile=None), bad_url),
+            "no scheme": (self._valid_payload(profile={"base_url": "secret.example.com"}), bad_url),
+            "ftp": (self._valid_payload(profile={"base_url": "ftp://secret.example.com"}), bad_url),
+            "no host": (self._valid_payload(profile={"base_url": "https://"}), bad_url),
+            "broken ipv6": (self._valid_payload(profile={"base_url": "http://[secret"}), bad_url),
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = self._store(Path(tmp_dir))
+            folder = Path(tmp_dir) / "secret-folder"
+            folder.mkdir()
+            path = folder / "secret.json"
+            for label, (content, expected) in cases.items():
+                with self.subTest(label):
+                    path.write_bytes(content)
+                    with self.assertRaises(ConnectionFileError) as raised:
+                        store.import_connection_profile(path)
+                    self.assertIn(expected, str(raised.exception))
+                    self.assertNotIn("secret", str(raised.exception))
+
+            with self.assertRaises(ConnectionFileError) as missing:
+                store.import_connection_profile(folder / "missing-secret.json")
+            self.assertIn("파일을 읽지 못했습니다", str(missing.exception))
+            self.assertNotIn("secret", str(missing.exception))
+
+            # 폴더 자리에 파일이 있으면 저장하지 못한다.
+            with self.assertRaises(ConnectionFileError) as unwritable:
+                store.export_connection_profile(
+                    path / "secret.json",
+                    ConnectionProfile(base_url="https://codebeamer.example.com/cb"),
+                )
+            self.assertIn("저장하지 못했습니다", str(unwritable.exception))
+            self.assertNotIn("secret", str(unwritable.exception))

@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -21,6 +22,7 @@ from src.gui.settings_center import SETTINGS_CATEGORY_TEST_MODE
 from src.gui.settings_center import SettingsCenterPage
 from src.gui.settings_store import CREDENTIAL_STORAGE_NONE
 from src.gui.settings_store import CREDENTIAL_STORAGE_OS
+from src.gui.settings_store import ConnectionProfile
 from src.gui.settings_store import GuiSettingsStore
 from src.gui.workspace_favorites import FavoriteItem
 from src.gui.workspace_favorites import WorkspaceFavorites
@@ -166,6 +168,78 @@ class GuiSettingsCenterTest(unittest.TestCase):
             self.assertEqual(saved.workspace_favorites, {"test-mode": imported.to_payload()})
             # 내보내기에 없는 최근 트래커는 가져오기로 지우지 않는다.
             self.assertEqual(saved.workspace_recent_trackers, [{"project_id": 1, "tracker_id": 11}])
+
+    def test_connection_file_import_adds_profiles_without_touching_existing_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            path = root / "connection.json"
+            self._store(root / "source").export_connection_profile(
+                path,
+                ConnectionProfile(name="업무 서버", base_url="https://codebeamer.example.com/cb"),
+            )
+            page = SettingsCenterPage(self._store(root / "target"))
+
+            page.import_connection_from_path(path)
+            first_id = page.selected_profile_id
+            page.test_mode_checkbox.setChecked(True)
+            page.import_connection_from_path(path)
+
+            self.assertEqual(
+                [profile.name for profile in page.draft_settings.profiles],
+                ["업무 서버", "업무 서버 (2)"],
+            )
+            # 활성 프로필이 없을 때만 가져온 프로필을 활성으로 둔다.
+            self.assertEqual(page.draft_settings.active_profile_id, first_id)
+            self.assertNotEqual(page.selected_profile_id, first_id)
+            self.assertEqual(page.base_url_edit.text(), "https://codebeamer.example.com/cb")
+            self.assertEqual(page.username_edit.text(), "")
+            self.assertTrue(page.has_unsaved_changes())
+            self.assertIn("Username과 Password", page.status_label.text())
+            self.assertIn("테스트 모드를 먼저 끄세요", page.status_label.text())
+
+    def test_connection_file_buttons_keep_secrets_out_of_file_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            page = SettingsCenterPage(self._store(root / "store"))
+            self.assertFalse(page.connection_export_button.isEnabled())
+
+            bad_path = root / "secret-folder" / "secret.json"
+            bad_path.parent.mkdir()
+            bad_path.write_text(
+                json.dumps(
+                    {
+                        "format": "codebeamer-connection",
+                        "version": 1,
+                        "profile": {"base_url": "secret", "password": "secret"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch(
+                "src.gui.settings_center.QFileDialog.getOpenFileName",
+                return_value=(str(bad_path), ""),
+            ):
+                page.connection_import_button.click()
+            self.assertIn("연결 설정 가져오기 실패", page.status_label.text())
+            self.assertNotIn("secret", page.status_label.text())
+            self.assertEqual(page.draft_settings.profiles, [])
+
+            page.add_profile()
+            page.username_edit.setText("secret-user")
+            page.password_edit.setText("secret")
+            page.connection_export_button.click()
+            self.assertIn("Base URL을 먼저 넣으세요", page.status_label.text())
+
+            page.base_url_edit.setText("https://codebeamer.example.com/cb")
+            target = root / "secret-out" / "connection.json"
+            with patch(
+                "src.gui.settings_center.QFileDialog.getSaveFileName",
+                return_value=(str(target), ""),
+            ):
+                page.connection_export_button.click()
+            self.assertNotIn("secret", target.read_text(encoding="utf-8"))
+            self.assertIn("파일로 저장했습니다", page.status_label.text())
+            self.assertNotIn("secret", page.status_label.text())
 
     def test_developer_settings_are_saved_applied_and_can_open_monitor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
