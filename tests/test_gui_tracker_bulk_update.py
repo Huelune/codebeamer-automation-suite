@@ -13,10 +13,21 @@ from src.gui.tracker_bulk_update import BulkUpdateRunStore
 from src.gui.tracker_bulk_update import TrackerBulkUpdateService
 from src.gui.tracker_bulk_update import build_bulk_field_values
 from src.gui.tracker_bulk_update import bulk_run_server_key
+from src.gui.tracker_bulk_update import parse_bulk_item_ids
 from src.gui.tracker_bulk_update_dialog import TrackerBulkUpdateDialog
 from src.gui.tracker_item_editor import TrackerItemWriteError
 from src.gui.tracker_item_editor import build_create_tracker_schema
 from tests.gui_widget_cleanup import tearDownModule  # noqa: F401
+
+
+class ParseBulkItemIdsTest(unittest.TestCase):
+    def test_reads_common_separators_and_drops_duplicates(self) -> None:
+        self.assertEqual(parse_bulk_item_ids(" 3\r\n1,2;\t3\n"), (3, 1, 2))
+
+    def test_rejects_anything_that_is_not_an_id(self) -> None:
+        for text in ("", " ,\n", "1 ABC", "12.5", "-3", "0", "\u0661"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_bulk_item_ids(text)
 
 
 SCHEMA = {

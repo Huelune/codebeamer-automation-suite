@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from collections.abc import Callable
 from collections.abc import Iterable
@@ -56,6 +57,20 @@ class BulkUpdateChunkResult:
     @property
     def failed_item_ids(self) -> tuple[int, ...]:
         return tuple(failure.item_id for failure in self.failures)
+
+
+def parse_bulk_item_ids(text: str) -> tuple[int, ...]:
+    """붙여 넣은 글에서 아이템 ID를 읽는다. ID가 아닌 값이 섞이면 추측하지 않고 거절한다."""
+    tokens = [token for token in re.split(r"[\s,;]+", text) if token]
+    invalid = [
+        token for token in tokens if re.fullmatch(r"[0-9]+", token) is None or int(token) == 0
+    ]
+    if invalid:
+        shown = ", ".join(invalid[:10]) + (" 외" if len(invalid) > 10 else "")
+        raise ValueError(f"아이템 ID가 아닌 값이 {len(invalid):,}개 있습니다: {shown}")
+    if not tokens:
+        raise ValueError("아이템 ID를 하나 이상 입력하세요.")
+    return tuple(dict.fromkeys(int(token) for token in tokens))
 
 
 def bulk_run_server_key(settings: Any) -> str:

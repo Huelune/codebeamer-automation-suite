@@ -13,6 +13,7 @@ try:
     from PySide6.QtWidgets import QHBoxLayout
     from PySide6.QtWidgets import QHeaderView
     from PySide6.QtWidgets import QLabel
+    from PySide6.QtWidgets import QPlainTextEdit
     from PySide6.QtWidgets import QProgressBar
     from PySide6.QtWidgets import QPushButton
     from PySide6.QtWidgets import QSpinBox
@@ -25,6 +26,7 @@ except ImportError as exc:  # pragma: no cover
 
 from .tracker_bulk_update import BulkFieldChange
 from .tracker_bulk_update import build_bulk_field_values
+from .tracker_bulk_update import parse_bulk_item_ids
 from .tracker_item_editor import EditableTrackerField
 from .tracker_item_editor import EditableTrackerSchema
 from .tracker_item_editor import FieldEditorKind
@@ -45,6 +47,56 @@ class _BulkFieldRow:
     include_item: QTableWidgetItem
     action_combo: QComboBox
     input_widget: QWidget
+
+
+class BulkItemIdDialog(QDialog):
+    """일괄 수정할 아이템 ID를 붙여 넣는 창."""
+
+    def __init__(self, tracker_name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.item_ids: tuple[int, ...] = ()
+        self.setWindowTitle("ID로 일괄 수정")
+        self.setModal(True)
+        self.resize(520, 420)
+
+        layout = QVBoxLayout(self)
+        helper = QLabel(
+            f"{tracker_name} 트래커의 아이템 ID를 붙여 넣으세요. "
+            "줄바꿈·공백·탭·쉼표·세미콜론으로 구분합니다.",
+            self,
+        )
+        helper.setWordWrap(True)
+        helper.setObjectName("tracker_panel_status")
+        layout.addWidget(helper)
+        self.id_input = QPlainTextEdit(self)
+        self.id_input.setAccessibleName("아이템 ID 목록")
+        self.id_input.setTabChangesFocus(True)
+        layout.addWidget(self.id_input, 1)
+        self.error_label = QLabel("", self)
+        self.error_label.setObjectName("tracker_detail_warning")
+        self.error_label.setWordWrap(True)
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("취소", self)
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.confirm_button = QPushButton("대상 확인", self)
+        self.confirm_button.setObjectName("primary_button")
+        self.confirm_button.clicked.connect(self._validate_and_accept)
+        buttons.addWidget(self.confirm_button)
+        layout.addLayout(buttons)
+
+    def _validate_and_accept(self) -> None:
+        try:
+            self.item_ids = parse_bulk_item_ids(self.id_input.toPlainText())
+        except ValueError as exc:
+            self.error_label.setText(str(exc))
+            self.error_label.show()
+            return
+        self.accept()
 
 
 class TrackerBulkUpdateDialog(QDialog):
@@ -273,6 +325,7 @@ class BulkUpdateProgressDialog(QDialog):
 
 
 __all__ = [
+    "BulkItemIdDialog",
     "BulkUpdateProgressDialog",
     "BulkUpdateRequest",
     "TrackerBulkUpdateDialog",
