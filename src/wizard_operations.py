@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -90,14 +91,23 @@ class WizardOperationMixin(_WizardOperationMixinSiblings):
     def preview_payload(self, row_id: int) -> dict:
         return self.payload_cache.preview_payload(row_id)
 
-    @staticmethod
-    def _failure_reason(exc: Exception, error_response_json: Any) -> str:
+    def _failure_reason(self, exc: Exception, error_response_json: Any) -> str:
         """결과 표·로그·실패 보고서에 남길 실패 사유.
 
         서버가 돌려준 오류 설명은 남기되, 예외 문구의 서버 주소·호스트·경로와 인증값은 가린다.
+        서버가 필드를 번호로만 알려 주면 현재 스키마에서 찾은 이름을 뒤에 붙인다.
         """
         raw = str(error_response_json) if error_response_json is not None else str(exc)
-        return sanitize_diagnostic_text(raw, limit=2_000)
+        return sanitize_diagnostic_text(raw, limit=2_000) + self._field_name_suffix(raw)
+
+    def _field_name_suffix(self, message: str) -> str:
+        schema_df = self.state.schema_df
+        if schema_df is None or schema_df.empty:
+            return ""
+        names = dict(zip(schema_df["field_id"], schema_df["field_name"], strict=True))
+        field_ids = dict.fromkeys(int(value) for value in re.findall(r"Field with (\d+) id", message))
+        labels = [f"{field_id}={names[field_id]}" for field_id in field_ids if names.get(field_id)]
+        return f" (필드: {', '.join(labels)})" if labels else ""
 
     def upload(
         self,

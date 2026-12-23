@@ -477,6 +477,26 @@ class GuiPagesUploadPageTest(unittest.TestCase):
             self._expanding_policy,
         )
 
+    def test_result_page_response_view_shows_failure_reason_with_field_name(self) -> None:
+        result_page = create_result_page()
+        reason = "{'message': 'Field with 1 id is not writable'} (필드: 1=Summary)"
+
+        result_page.set_results(
+            {
+                "failed_df": pd.DataFrame(
+                    [
+                        {
+                            "upload_name": "REQ-001",
+                            "error_response_json": {"message": "Field with 1 id is not writable"},
+                            "error": reason,
+                        }
+                    ]
+                )
+            }
+        )
+
+        self.assertEqual(result_page.response_view.toPlainText(), reason)
+
     def test_export_and_retry_buttons_follow_current_result_capabilities(self) -> None:
         validation_page = create_validation_page()
         result_page = create_result_page()
