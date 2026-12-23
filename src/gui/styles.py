@@ -5,6 +5,7 @@ from pathlib import Path
 
 _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 _COMBO_ARROW_PATH = (_ASSETS_DIR / "chevron-down.svg").as_posix()
+_SPIN_UP_ARROW_PATH = (_ASSETS_DIR / "chevron-up.svg").as_posix()
 _CHECKMARK_PATH = (_ASSETS_DIR / "checkmark.svg").as_posix()
 
 DEFAULT_GUI_THEME = "kefico"
@@ -638,6 +639,41 @@ QComboBox::down-arrow {
     height: 12px;
 }
 
+/* 버튼을 정하지 않으면 windows11 스타일이 버튼 테두리 일부만 그린다. */
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: padding;
+    width: 20px;
+    height: 13px;
+    border: none;
+    background: transparent;
+}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-position: top right;
+}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-position: bottom right;
+}
+
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {
+    background: #E4EBF2;
+}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url("{spin_up_arrow}");
+    width: 12px;
+    height: 12px;
+}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url("{combo_arrow}");
+    width: 12px;
+    height: 12px;
+}
+
 QComboBox QAbstractItemView {
     color: #13263A;
     background: #FFFFFF;
@@ -912,6 +948,7 @@ QScrollBar::sub-page:vertical {
 }
 """
 _BASE_GUI_STYLESHEET = _BASE_GUI_STYLESHEET.replace("{combo_arrow}", _COMBO_ARROW_PATH)
+_BASE_GUI_STYLESHEET = _BASE_GUI_STYLESHEET.replace("{spin_up_arrow}", _SPIN_UP_ARROW_PATH)
 _BASE_GUI_STYLESHEET = _BASE_GUI_STYLESHEET.replace("{checkmark}", _CHECKMARK_PATH)
 
 _IGLOO_THEME_OVERRIDES = """

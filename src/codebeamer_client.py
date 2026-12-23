@@ -893,13 +893,6 @@ class CodebeamerClient:
             lambda: self._post(f"/v3/trackers/{tracker_id}/items", json_body=payload, params=params),
         )
 
-    def update_item(self, item_id: int, payload: dict) -> dict:
-        """기존 아이템을 갱신하고 서버 응답을 돌려준다."""
-        return self._run_rate_limited_request(
-            "update_item",
-            lambda: self._put(f"/v3/items/{int(item_id)}", json_body=payload),
-        )
-
     def update_item_fields(self, item_id: int, field_values: list[dict]) -> dict:
         """지정한 필드만 갱신하고 나머지 아이템 상태는 유지한다."""
         return self._run_rate_limited_request(

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
+import zipfile
 from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,6 +89,32 @@ class ExcelReaderTest(unittest.TestCase):
 
             self.assertEqual(headers, ["Summary", "설명"])
             self.assertEqual(rows, [["REQ-001", 101], ["REQ-002", 202]])
+
+    def test_read_preview_rows_reads_sheet_without_dimension(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            saved = Path(tmp_dir) / "saved.xlsx"
+            path = Path(tmp_dir) / "unsized.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append(["Summary", "설명"])
+            sheet.append(["REQ-001", "첫 번째"])
+            sheet.append(["REQ-002", "두 번째"])
+            workbook.save(saved)
+            workbook.close()
+            # 일부 도구가 만든 xlsx처럼 <dimension>을 빼면 read_only 시트의 max_row가 None이 된다.
+            with zipfile.ZipFile(saved) as source, zipfile.ZipFile(path, "w") as target:
+                for info in source.infolist():
+                    data = source.read(info)
+                    if info.filename.startswith("xl/worksheets/sheet"):
+                        data = re.sub(rb"<dimension [^>]*/>", b"", data)
+                    target.writestr(info, data)
+
+            reader = ExcelReader(header_row=1, summary_col="Summary")
+
+            headers, rows = reader.read_preview_rows(str(path), 0, max_rows=10)
+
+            self.assertEqual(headers, ["Summary", "설명"])
+            self.assertEqual(rows, [["REQ-001", "첫 번째"], ["REQ-002", "두 번째"]])
 
     def test_openpyxl_reads_only_through_last_non_blank_header(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

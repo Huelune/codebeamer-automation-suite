@@ -18,6 +18,8 @@ class WizardState:
     project_id: int | None = None
     tracker_id: int | None = None
     upload_mode: str = "create"
+    # 수정 행에서 비어 있으면 기존 값을 지울 Excel 열.
+    clear_blank_columns: list[str] = field(default_factory=list)
 
     raw_df: pd.DataFrame | None = None
     merged_df: pd.DataFrame | None = None

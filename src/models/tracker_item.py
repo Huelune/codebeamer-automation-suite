@@ -27,6 +27,7 @@ from .references import TrackerItemReference
 from .references import TrackerReference
 from .references import UserReference
 from .references import _build_reference
+from .references import _unique_references
 
 
 @dataclass
@@ -277,7 +278,7 @@ class TrackerItemBase(DomainModel):
     def _to_reference_list(self, value: Any, field_info: FieldInfo | None = None) -> list[Any]:
         """원본 값을 reference 객체 목록으로 바꾼다."""
         reference_type = self._reference_type(field_info)
-        return [self._to_reference(item, reference_type) for item in _as_list(value)]
+        return _unique_references([self._to_reference(item, reference_type) for item in _as_list(value)])
 
     def _create_field_value(self, field_info: FieldInfo, value: Any) -> AbstractFieldValue | None:
         """schema 규칙이 요구할 때만 custom field value 객체를 만든다."""

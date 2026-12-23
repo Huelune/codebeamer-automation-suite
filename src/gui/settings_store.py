@@ -8,6 +8,7 @@ from dataclasses import field
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from src.api_monitor import API_MONITOR_DEFAULT_SLOW_THRESHOLD_MS
@@ -45,6 +46,16 @@ CREDENTIAL_STORAGE_CHOICES = {
     CREDENTIAL_STORAGE_NONE,
 }
 OS_CREDENTIAL_SERVICE_NAME = "codebeamer-automation-suite"
+
+CONNECTION_FILE_FORMAT = "codebeamer-connection"
+CONNECTION_FILE_VERSION = 1
+# 연결 설정 파일은 프로필 하나라 몇백 바이트다. 이보다 크면 잘못 고른 파일로 본다.
+CONNECTION_FILE_MAX_BYTES = 64 * 1024
+_NOT_CONNECTION_FILE = "연결 설정 파일이 아닙니다. 받은 파일이 맞는지 확인하세요."
+
+
+class ConnectionFileError(ValueError):
+    """연결 설정 파일을 읽거나 쓰지 못함. 메시지에는 경로나 파일 안의 값을 넣지 않는다."""
 
 
 @dataclass
@@ -148,6 +159,8 @@ class GuiWorkflowPreset:
     selected_default_values: dict[str, str] = field(default_factory=dict)
     selected_default_value_modes: dict[str, OperationScope] = field(default_factory=dict)
     selected_tracker_item_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 매핑 화면에서 '빈칸이면 지우기'를 고른 Excel 열. 이 키가 없는 예전 preset은 고른 열이 없다.
+    clear_blank_columns: list[str] = field(default_factory=list)
 
 
 class KeyringCredentialStore:
@@ -627,6 +640,76 @@ class GuiSettingsStore:
         imported.test_mode_validated_at = ""
         return imported
 
+    def export_connection_profile(self, path: Path, profile: ConnectionProfile) -> None:
+        """다른 사람에게 건넬 연결 설정 파일. 계정과 비밀번호는 받는 사람이 직접 넣는다."""
+        payload = {
+            "format": CONNECTION_FILE_FORMAT,
+            "version": CONNECTION_FILE_VERSION,
+            "profile": {
+                "name": profile.name,
+                "base_url": profile.base_url,
+                "server_wiki_html_enabled": bool(profile.server_wiki_html_enabled),
+            },
+        }
+        try:
+            self._write_json_atomic(Path(path), payload)
+        except OSError:
+            raise ConnectionFileError(
+                "연결 설정 파일을 저장하지 못했습니다. 저장 위치와 권한을 확인하세요."
+            ) from None
+
+    @staticmethod
+    def import_connection_profile(path: Path) -> ConnectionProfile:
+        """연결 설정 파일을 새 프로필로 읽는다. 파일에 다른 칸이 있어도 이름·주소·Wiki만 쓴다."""
+        file_path = Path(path)
+        try:
+            too_large = file_path.stat().st_size > CONNECTION_FILE_MAX_BYTES
+            raw = b"" if too_large else file_path.read_bytes()
+        except OSError:
+            raise ConnectionFileError(
+                "파일을 읽지 못했습니다. 파일 위치와 권한을 확인하세요."
+            ) from None
+        if too_large:
+            raise ConnectionFileError(_NOT_CONNECTION_FILE)
+        try:
+            # 메모장으로 고쳐 저장하면 BOM이 붙는다.
+            payload = json.loads(raw.decode("utf-8-sig"))
+        except ValueError:
+            raise ConnectionFileError(_NOT_CONNECTION_FILE) from None
+        if not isinstance(payload, dict) or payload.get("format") != CONNECTION_FILE_FORMAT:
+            raise ConnectionFileError(_NOT_CONNECTION_FILE)
+
+        version = payload.get("version")
+        if type(version) is not int or version < 1:
+            raise ConnectionFileError(
+                "연결 설정 파일의 버전 정보가 잘못되었습니다. 파일을 다시 받으세요."
+            )
+        if version > CONNECTION_FILE_VERSION:
+            raise ConnectionFileError(
+                "더 새 버전의 프로그램에서 만든 파일입니다. 프로그램을 업데이트하세요."
+            )
+
+        entry = as_mapping(payload.get("profile"))
+        base_url = entry.get("base_url")
+        base_url = base_url.strip() if isinstance(base_url, str) else ""
+        try:
+            parts = urlsplit(base_url)
+            valid_url = parts.scheme in {"http", "https"} and bool(parts.netloc)
+        except ValueError:
+            valid_url = False
+        if not valid_url:
+            raise ConnectionFileError(
+                "파일의 서버 주소(Base URL)가 비었거나 http:// 또는 https://로 시작하지 않습니다. "
+                "파일을 다시 받으세요."
+            )
+        name = entry.get("name")
+        name = name.strip() if isinstance(name, str) else ""
+        return ConnectionProfile(
+            name=name or "가져온 연결",
+            base_url=base_url,
+            server_wiki_html_enabled=entry.get("server_wiki_html_enabled") is True,
+        )
+
     def load_workflow_preset(self) -> GuiWorkflowPreset | None:
         if not self.workflow_preset_path.exists():
             return None
@@ -678,6 +761,11 @@ class GuiSettingsStore:
                 for key, value in self._dict_payload(payload.get("selected_tracker_item_settings")).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            clear_blank_columns=(
+                [str(column) for column in raw_clear_columns if str(column).strip()]
+                if isinstance(raw_clear_columns := payload.get("clear_blank_columns"), list)
+                else []
+            ),
         )
 
     def _workflow_preset_payload(self, preset: GuiWorkflowPreset) -> dict[str, Any]:
@@ -728,6 +816,7 @@ class GuiSettingsStore:
                 for key, value in dict(preset.selected_tracker_item_settings or {}).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            "clear_blank_columns": list(preset.clear_blank_columns),
         }
 
     def _tracker_workflow_preset_payload(
@@ -781,6 +870,7 @@ class GuiSettingsStore:
                 for key, value in dict(preset.selected_tracker_item_settings or {}).items()
                 if str(key).strip() and isinstance(value, dict)
             },
+            "clear_blank_columns": list(preset.clear_blank_columns),
         }
 
     def save_workflow_preset(self, preset: GuiWorkflowPreset) -> None:

@@ -382,6 +382,7 @@ class BatchValidationService:
         wizard.state.project_id = base_wizard.state.project_id
         wizard.state.tracker_id = base_wizard.state.tracker_id
         wizard.state.upload_mode = normalize_gui_upload_mode(mapping_context.upload_mode)
+        wizard.state.clear_blank_columns = list(mapping_context.clear_blank_columns)
         wizard.state.schema = base_wizard.state.schema
         wizard.state.schema_df = mapping_context.schema_df
         wizard.state.user_lookup_cache = dict(base_wizard.state.user_lookup_cache)
@@ -639,7 +640,7 @@ class BatchValidationService:
     ) -> pd.DataFrame:
         """수정 범위에 표의 일부 열만 매핑하면, 표마다 안내 한 줄을 만든다.
 
-        수정은 기존 표를 Excel 값으로 통째로 바꾸므로 매핑하지 않은 열은 빈칸이 된다. 막지는 않는다.
+        매핑하지 않은 열은 기존 표의 같은 줄 값을 그대로 두므로 줄 순서가 다르면 다른 줄에 붙는다. 막지는 않는다.
         """
         issue_columns = [
             "severity",
@@ -694,10 +695,13 @@ class BatchValidationService:
                 "field": table_name,
                 "raw_value": "",
                 "message": (
-                    f"수정하는 행의 {table_name} 표는 기존 표를 Excel 값으로 통째로 바꿉니다. "
-                    f"매핑하지 않은 열({', '.join(missing_columns)})은 빈칸이 됩니다."
+                    f"{table_name} 표를 수정할 때 매핑하지 않은 열({', '.join(missing_columns)})은 "
+                    "기존 값을 그대로 둡니다. Excel의 줄은 기존 표의 줄과 순서대로 짝짓습니다."
                 ),
-                "action": "의도한 동작이면 그대로 진행하세요. 기존 값을 남기려면 그 열도 Excel에 넣어 매핑하세요.",
+                "action": (
+                    "줄 순서가 기존 표와 같은지 확인하세요. "
+                    "그 열도 바꾸거나 비우려면 Excel에 넣어 매핑하세요."
+                ),
             })
         return pd.DataFrame(issues, columns=issue_columns)
 
@@ -740,6 +744,7 @@ class BatchValidationService:
         representative_raw_df = self._raw_df_for_file(mapping_context, representative_file_path)
         wizard.load_raw_dataframe(representative_raw_df.copy(), list_cols=list_cols)
         wizard.state.upload_mode = normalize_gui_upload_mode(mapping_context.upload_mode)
+        wizard.state.clear_blank_columns = list(mapping_context.clear_blank_columns)
         normalized_default_values = {
             str(field_name).strip(): str(raw_value).strip()
             for field_name, raw_value in (selected_default_values or {}).items()
@@ -950,6 +955,13 @@ class BatchValidationService:
             mapping_context,
             list_cols=list_cols,
         )
+        if mapping_context.clear_blank_columns and gui_upload_mode_supports_update(mapping_context.upload_mode):
+            # 수정 대상 아이템을 조회하지 않으므로, 서버에 실제로 값이 있는지와 상관없이 지울 칸 수다.
+            blank_clear_cells = 0
+            if not payload_df.empty:
+                ready_mask = payload_df["payload_status"] == PayloadStatus.READY.value
+                blank_clear_cells = int(payload_df.loc[ready_mask, "_blank_clear_count"].sum())
+            summary_stats["blank_clear_cells"] = blank_clear_cells
         if not issue_df.empty and issue_df["severity"].eq("오류").any():
             has_blocking = True
 

@@ -32,13 +32,18 @@ from .tracker_query_models import TrackerItemContext
 from .tracker_query_models import TrackerItemDetail
 from .tracker_query_models import TrackerItemSummary
 from .tracker_query_models import TrackerQuery
+from .tracker_query_models import TrackerQueryCondition
 from .tracker_query_models import TrackerQueryErrorKind
+from .tracker_query_models import TrackerQueryGroup
 from .tracker_query_models import TrackerQueryServiceError
+from .tracker_query_models import TrackerSearchMode
 from .tracker_query_models import TrackerSummary
 
 
 # 상세를 꺼내 쓰려고 메모리에 두는 Baseline 아이템 목록 수. 오래 쓰지 않은 목록부터 버린다.
 MAX_INDEXED_BASELINE_LISTS = 8
+# ID 목록 조회는 GET 주소에 실리므로 주소가 너무 길어지지 않게 나눈다.
+ITEM_ID_QUERY_CHUNK_SIZE = 200
 
 _ERROR_MESSAGES = {
     TrackerQueryErrorKind.UNAUTHORIZED: "Codebeamer 인증에 실패했습니다. 활성 연결 정보를 확인하세요.",
@@ -874,6 +879,26 @@ class TrackerQueryService:
                 )
             page += 1
         return tuple(collected)
+
+    def find_tracker_item_ids(
+        self,
+        settings,
+        tracker_id: int,
+        item_ids: tuple[int, ...],
+    ) -> tuple[int, ...]:
+        """받은 ID 중 이 트래커에서 조회되는 것만 받은 순서대로 돌려준다."""
+        found: set[int] = set()
+        for start in range(0, len(item_ids), ITEM_ID_QUERY_CHUNK_SIZE):
+            condition = TrackerQueryCondition(
+                "item.id", "in", item_ids[start : start + ITEM_ID_QUERY_CHUNK_SIZE]
+            )
+            query = TrackerQuery(
+                tracker_id=tracker_id,
+                mode=TrackerSearchMode.CONDITIONS,
+                groups=(TrackerQueryGroup((condition,)),),
+            )
+            found.update(item.item_id for item in self.load_all_search_items(settings, query))
+        return tuple(item_id for item_id in item_ids if item_id in found)
 
     def compare_tracker_at_sources(
         self,

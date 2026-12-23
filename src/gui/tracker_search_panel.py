@@ -22,10 +22,12 @@ try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QAbstractItemView
     from PySide6.QtWidgets import QComboBox
+    from PySide6.QtWidgets import QDialog
     from PySide6.QtWidgets import QHBoxLayout
     from PySide6.QtWidgets import QHeaderView
     from PySide6.QtWidgets import QLabel
     from PySide6.QtWidgets import QLineEdit
+    from PySide6.QtWidgets import QMessageBox
     from PySide6.QtWidgets import QPushButton
     from PySide6.QtWidgets import QTableWidget
     from PySide6.QtWidgets import QTableWidgetItem
@@ -44,6 +46,7 @@ from .activity_history import ActivityRecord
 from .activity_history import ActivityResult
 from .settings_store import GuiSettings
 from .tracker_bulk_update import bulk_run_server_key
+from .tracker_bulk_update_dialog import BulkItemIdDialog
 from .tracker_bulk_update_dialog import BulkUpdateProgressDialog
 from .tracker_bulk_update_dialog import BulkUpdateRequest
 from .tracker_bulk_update_dialog import TrackerBulkUpdateDialog
@@ -260,6 +263,11 @@ class TrackerSearchPanel(QWidget):
         self.search_next_button.clicked.connect(
             lambda: self._run_search(page=self._search_page + 1, reuse=True)
         )
+        # 선택 줄에 넣으면 좁은 창에서 버튼 글자가 잘린다.
+        self.bulk_ids_button = QPushButton("ID로 일괄 수정", self)
+        self.bulk_ids_button.setToolTip("검색하지 않고 아이템 ID 목록을 붙여 넣어 같은 값으로 수정합니다.")
+        self.bulk_ids_button.clicked.connect(self._start_bulk_update_by_ids)
+        page_row.addWidget(self.bulk_ids_button)
         page_row.addStretch(1)
         page_row.addWidget(self.search_previous_button)
         page_row.addWidget(self.search_page_label)
@@ -301,6 +309,7 @@ class TrackerSearchPanel(QWidget):
                 self._clear_results()
         historical = baseline_id is not None
         self.selection_host.setVisible(not historical)
+        self.bulk_ids_button.setVisible(not historical)
         self.search_table.setColumnHidden(0, historical)
         self.update_scope()
 
@@ -330,6 +339,7 @@ class TrackerSearchPanel(QWidget):
         self.search_source_combo.setEnabled(ready)
         self.condition_open_button.setEnabled(ready)
         self.baseline_compare_button.setEnabled(ready and self._last_search_query is not None)
+        self.bulk_ids_button.setEnabled(ready and not offline and not historical)
         self.bulk_update_button.setEnabled(
             ready and not offline and not historical and self.selected_count() > 0
         )
@@ -750,6 +760,61 @@ class TrackerSearchPanel(QWidget):
             )
             return
         self._prepare_bulk_update(tuple(sorted(self._selected_search_ids)))
+
+    def _start_bulk_update_by_ids(self) -> None:
+        tracker = self._host.current_tracker()
+        if tracker is None or self._refuse_while_bulk_running():
+            return
+        dialog = BulkItemIdDialog(tracker.name, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        item_ids = dialog.item_ids
+        settings = self.settings_provider()
+        tracker_id = tracker.tracker_id
+
+        def loaded(found_ids: tuple[int, ...]) -> None:
+            still_selected = self._host.current_tracker()
+            if still_selected is None or still_selected.tracker_id != tracker_id:
+                self._host.set_workspace_status(
+                    "ID를 확인하는 동안 트래커가 바뀌어 일괄 수정하지 않았습니다.",
+                    tone="warning",
+                )
+                return
+            found = set(found_ids)
+            missing = [item_id for item_id in item_ids if item_id not in found]
+            if not found_ids:
+                self._host.set_workspace_status(
+                    f"입력한 ID {len(item_ids):,}개를 현재 트래커에서 찾지 못해 일괄 수정하지 않았습니다.",
+                    tone="warning",
+                )
+                return
+            if missing and not self._confirm_missing_ids(len(found_ids), missing):
+                self._host.set_workspace_status("일괄 수정을 취소했습니다.")
+                return
+            self._prepare_bulk_update(found_ids)
+
+        self._host.submit(
+            "bulk_ids",
+            lambda: self.service.find_tracker_item_ids(settings, tracker_id, item_ids),
+            loaded,
+            lambda exc: self._host.show_error(exc, prefix="일괄 수정 대상 확인 실패"),
+        )
+
+    def _confirm_missing_ids(self, found_count: int, missing: list[int]) -> bool:
+        shown = ", ".join(str(item_id) for item_id in missing[:20])
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("일부 ID를 찾지 못함")
+        box.setText(
+            f"입력 {found_count + len(missing):,}개 중 {len(missing):,}개를 현재 트래커에서 찾지 못했습니다.\n"
+            f"제외: {shown}{' 외' if len(missing) > 20 else ''}\n\n"
+            f"찾은 {found_count:,}개만 계속할까요?"
+        )
+        if len(missing) > 20:
+            box.setDetailedText("\n".join(str(item_id) for item_id in missing))
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
 
     def _prepare_bulk_update(
         self,

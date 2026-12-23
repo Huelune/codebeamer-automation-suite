@@ -60,12 +60,12 @@
 | 아이템 목록 | `get_tracker_items()` helper 존재 | 단일 응답의 참조 목록만으로는 페이지형 브라우저에 부족함 |
 | 아이템 검색 | CbQL 기반 `search_items()`와 이름 lookup helper 존재 | 페이지·정렬·필터 상태 모델을 추가하면 조회 기반으로 재사용 가능 |
 | 아이템 상세 | `get_item()` helper 존재 | 상세 패널의 원본 데이터 소스로 재사용 가능 |
-| 쓰기 | Excel 기반 create/update/upsert, `PUT /v3/items/{id}` helper 존재 | 조회 MVP와 분리하고 단건 편집 안전성을 먼저 검증해야 함 |
+| 쓰기 | Excel 기반 create/update/upsert, `PUT /v3/items/{id}/fields` helper 존재 | 조회 MVP와 분리하고 단건 편집 안전성을 먼저 검증해야 함 |
 | 설정 관리 | 업로드 마법사 첫 단계에 연결·테마·offline·Excel·재시도 설정이 함께 있고 단일 설정 파일과 단일 workflow preset 저장 | 전역 설정과 배치 작업 설정을 분리한 전용 관리 페이지가 필요함 |
 | 오프라인 데이터 | schema/config와 업로드용 Excel sample만 존재 | 조회용 익명화 item fixture가 새로 필요함 |
 | GUI 실행 | 긴 작업은 `BackgroundTask`로 처리 | 조회·상세 호출에도 같은 비동기 원칙 적용 |
 
-현재 `CodebeamerClient.update_item()`은 전체 아이템 리소스를 갱신하는 경로를 사용합니다.
+수정은 지정한 필드만 바꾸는 `CodebeamerClient.update_item_fields()`를 사용합니다.
 공식 API 문서상 전체 `PUT /v3/items/{itemId}`는 제공한 상태로 전체 리소스를 교체하므로,
 단건 편집 GUI에서 일부 필드만 보낸다면 다른 값이 지워질 위험이 있습니다.
 따라서 편집 기능은 field-level update, 상태 전환, 권한, 버전 충돌 정책을 확인하기 전에는

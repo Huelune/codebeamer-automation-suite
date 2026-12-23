@@ -98,7 +98,7 @@ class CodebeamerClientRetryTest(unittest.TestCase):
         self.assertEqual(client.calls, 3)
         self.assertEqual(slept, [1.5, 3.0])
 
-    def test_update_item_retries_with_configured_delay_multiples(self) -> None:
+    def test_update_item_fields_retries_with_configured_delay_multiples(self) -> None:
         slept: list[float] = []
         client = RetryingClient(
             [_RateLimitError(), {"id": 456}],
@@ -110,7 +110,9 @@ class CodebeamerClientRetryTest(unittest.TestCase):
             sleep_fn=slept.append,
         )
 
-        result = client.update_item(456, {"name": "REQ-456"})
+        result = client.update_item_fields(
+            456, [{"fieldId": 3, "name": "Summary", "type": "TextFieldValue", "value": "REQ-456"}]
+        )
 
         self.assertEqual(result["id"], 456)
         self.assertEqual(client.calls, 2)

@@ -684,10 +684,8 @@ class WindowUploadMixin(_WindowUploadMixinComposition):
             response_json = event.get("response_json")
             if response_json not in (None, ""):
                 self.upload_page.response_view.setPlainText(
-                    sanitize_diagnostic_text(response_json, limit=20_000)
+                    sanitize_diagnostic_text(message, limit=20_000)
                 )
-                if hasattr(self.upload_page, "detail_tabs") and hasattr(self.upload_page, "response_tab"):
-                    self.upload_page.detail_tabs.setCurrentWidget(self.upload_page.response_tab)
         phase_name = self._phase_display_name(event.get("phase"))
 
         self.upload_page.record_activity_finished(
@@ -814,10 +812,8 @@ class WindowUploadMixin(_WindowUploadMixinComposition):
             and "error_response_json" in activity_failed_df.columns
         ):
             self.upload_page.response_view.setPlainText(
-                sanitize_diagnostic_text(activity_failed_df.iloc[0].get("error_response_json"), limit=20_000)
+                sanitize_diagnostic_text(activity_failed_df.iloc[0].get("error"), limit=20_000)
             )
-            if hasattr(self.upload_page, "detail_tabs") and hasattr(self.upload_page, "response_tab"):
-                self.upload_page.detail_tabs.setCurrentWidget(self.upload_page.response_tab)
         elif was_retry:
             self.upload_page.response_view.clear()
         self._update_upload_time_label()

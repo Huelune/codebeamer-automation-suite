@@ -18,12 +18,10 @@ $BuildRoot = Join-Path $RepositoryRoot "build/windows-release"
 $PyInstallerWorkRoot = Join-Path $BuildRoot "pyinstaller-work"
 $PyInstallerDistRoot = Join-Path $BuildRoot "pyinstaller-dist"
 $DependencyManifest = Join-Path $BuildRoot "DEPENDENCIES.txt"
+$Executable = Join-Path $PyInstallerDistRoot "CodebeamerAutomationSuite.exe"
 $ReleaseRoot = Join-Path $RepositoryRoot "release-artifacts"
-$PortableRoot = Join-Path $ReleaseRoot "CodebeamerAutomationSuite"
 $VersionFile = Join-Path $RepositoryRoot "VERSION"
 $SpecFile = Join-Path $RepositoryRoot "packaging/CodebeamerAutomationSuite.spec"
-$OfflineSampleRoot = Join-Path $RepositoryRoot "data/gui-offline-sample"
-$PortableReadme = Join-Path $RepositoryRoot "packaging/README-WINDOWS.txt"
 
 function Assert-RepositoryChildPath {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -61,44 +59,6 @@ function Invoke-Python {
     }
 }
 
-function Copy-OfflineSample {
-    param(
-        [Parameter(Mandatory = $true)][string]$Source,
-        [Parameter(Mandatory = $true)][string]$Destination
-    )
-
-    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-    $blockedExtensions = @(".key", ".pem", ".p12", ".pfx")
-    foreach ($sourceFile in Get-ChildItem -LiteralPath $Source -File -Recurse) {
-        if (
-            $sourceFile.Name -eq ".DS_Store" -or
-            $sourceFile.Name.StartsWith(".env", [System.StringComparison]::OrdinalIgnoreCase) -or
-            $blockedExtensions -contains $sourceFile.Extension.ToLowerInvariant()
-        ) {
-            continue
-        }
-
-        $relativePath = [System.IO.Path]::GetRelativePath($Source, $sourceFile.FullName)
-        $destinationFile = Join-Path $Destination $relativePath
-        $destinationDirectory = Split-Path -Parent $destinationFile
-        New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
-        Copy-Item -LiteralPath $sourceFile.FullName -Destination $destinationFile
-    }
-}
-
-function Assert-PortableContents {
-    param([Parameter(Mandatory = $true)][string]$Path)
-
-    $blockedFiles = Get-ChildItem -LiteralPath $Path -File -Recurse | Where-Object {
-        $_.Name -eq ".DS_Store" -or
-        $_.Name.StartsWith(".env", [System.StringComparison]::OrdinalIgnoreCase)
-    }
-    if ($blockedFiles) {
-        $paths = ($blockedFiles.FullName -join ", ")
-        throw "Blocked file found in portable package: $paths"
-    }
-}
-
 function Build-Application {
     if ($env:OS -ne "Windows_NT") {
         throw "Windows release builds must run on Windows."
@@ -115,6 +75,9 @@ function Build-Application {
         throw "Unable to collect the dependency manifest."
     }
     $freezeOutput | Sort-Object | Set-Content -LiteralPath $DependencyManifest -Encoding utf8NoBOM
+    # Only the EXE is shipped, so keep the transitive dependency list in the build log.
+    Write-Host "Build dependencies (pip freeze --all):"
+    $freezeOutput | Sort-Object | ForEach-Object { Write-Host "  $_" }
 
     Invoke-Python -Arguments @(
         "-m",
@@ -128,13 +91,13 @@ function Build-Application {
         $SpecFile
     )
 
-    $executable = Join-Path $PyInstallerDistRoot "CodebeamerAutomationSuite/CodebeamerAutomationSuite.exe"
-    $internalDirectory = Join-Path $PyInstallerDistRoot "CodebeamerAutomationSuite/_internal"
-    if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
-        throw "PyInstaller did not create the expected executable: $executable"
+    if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
+        throw "PyInstaller did not create the expected onefile executable: $Executable"
     }
-    if (-not (Test-Path -LiteralPath $internalDirectory -PathType Container)) {
-        throw "PyInstaller did not create the expected _internal directory."
+    # A onefile build leaves only the EXE in dist; anything else means the spec fell back to onedir.
+    $distEntries = @(Get-ChildItem -LiteralPath $PyInstallerDistRoot -Force)
+    if ($distEntries.Count -ne 1) {
+        throw "PyInstaller dist must contain only the onefile executable."
     }
 }
 
@@ -161,41 +124,23 @@ function Package-Application {
         )
     }
 
-    $PyInstallerOutput = Join-Path $PyInstallerDistRoot "CodebeamerAutomationSuite"
-    $Executable = Join-Path $PyInstallerOutput "CodebeamerAutomationSuite.exe"
-    $InternalDirectory = Join-Path $PyInstallerOutput "_internal"
     if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
         throw "Build output is missing: $Executable"
     }
-    if (-not (Test-Path -LiteralPath $InternalDirectory -PathType Container)) {
-        throw "Build output is missing: $InternalDirectory"
-    }
-    if (-not (Test-Path -LiteralPath $DependencyManifest -PathType Leaf)) {
-        throw "Dependency manifest is missing: $DependencyManifest"
-    }
 
     Remove-BuildDirectory -Path $ReleaseRoot
-    New-Item -ItemType Directory -Path $PortableRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $ReleaseRoot -Force | Out-Null
 
-    Copy-Item -LiteralPath $Executable -Destination $PortableRoot
-    Copy-Item -LiteralPath $InternalDirectory -Destination $PortableRoot -Recurse
-    Copy-Item -LiteralPath $DependencyManifest -Destination $PortableRoot
-    Copy-Item -LiteralPath $PortableReadme -Destination (Join-Path $PortableRoot "README-WINDOWS.txt")
-    Copy-OfflineSample `
-        -Source $OfflineSampleRoot `
-        -Destination (Join-Path $PortableRoot "sample")
-    Assert-PortableContents -Path $PortableRoot
+    $exeName = "Codebeamer-Automation-Suite-$effectiveArtifactVersion-windows-x64.exe"
+    $exePath = Join-Path $ReleaseRoot $exeName
+    Copy-Item -LiteralPath $Executable -Destination $exePath
 
-    $zipName = "Codebeamer-Automation-Suite-$effectiveArtifactVersion-windows-x64.zip"
-    $zipPath = Join-Path $ReleaseRoot $zipName
-    Compress-Archive -LiteralPath $PortableRoot -DestinationPath $zipPath -CompressionLevel Optimal
-
-    $checksum = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$checksum  $zipName" | Set-Content `
+    $checksum = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$checksum  $exeName" | Set-Content `
         -LiteralPath (Join-Path $ReleaseRoot "SHA256SUMS.txt") `
         -Encoding ascii
 
-    Write-Host "Created portable release: $zipPath"
+    Write-Host "Created onefile release: $exePath"
 }
 
 if ($Mode -eq "Build" -or $Mode -eq "All") {

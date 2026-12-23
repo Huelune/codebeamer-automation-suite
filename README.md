@@ -2,6 +2,9 @@
 
 Excel 기반 계층형 데이터를 Codebeamer Tracker Item으로 변환하고 업로드하는 자동화 도구입니다.
 
+> 코드나 명령줄을 몰라도 됩니다. 프로그램을 받아 바로 써 보려면
+> [처음 사용하는 분을 위한 안내](./docs/user-guide.md)를 보세요.
+
 현재 기본 실행 경로는 `gui_main.py`이며, `cli_main.py`는 유지보수와 보조 실행에 사용합니다.
 예전 `v2` 경로의 개선 사항은 원본 모듈에 반영되어 있고, GUI도 같은 업로드 파이프라인을 재사용합니다.
 
@@ -13,7 +16,8 @@ Excel 기반 계층형 데이터를 Codebeamer Tracker Item으로 변환하고 �
 - 트래커 작업공간에서 계층 조회, tracker 범위 검색, 단건 생성·수정·삭제, 페이지를 넘는 일괄 수정을 수행합니다.
 - 현재 상태와 Baseline을 비교하고 계층·비교 결과를 Excel로 내보냅니다.
 - 아이템 변경 이력을 기준 Baseline 이후로 추려 필드 변경·댓글·첨부별로 보고 Excel로 내보냅니다.
-- 여러 연결 프로필, 비밀번호 저장 방식 선택, 오프라인 테스트 모드, 진단 로그와 API 모니터를 제공합니다.
+- 여러 연결 프로필, 비밀번호를 뺀 연결 설정 파일 주고받기, 비밀번호 저장 방식 선택, 오프라인 테스트 모드,
+  진단 로그와 API 모니터를 제공합니다.
 
 기능별 상세 목록과 화면 단위 구현 범위는 [기능 현황](./docs/feature-status.md)에 있습니다.
 
@@ -29,25 +33,27 @@ CLI 보조 실행:
 py -3 cli_main.py
 ```
 
-## Windows Portable ZIP
+## Windows 단일 EXE
 
-배포된 GitHub Release 자산은 Windows 10/11 x64용 Portable ZIP입니다. 정식 버전의
-`Codebeamer-Automation-Suite-vX.Y.Z-windows-x64.zip`을 받은 뒤 ZIP 전체를 새 폴더에 풀고
-`CodebeamerAutomationSuite.exe`를 실행합니다. PyInstaller `onedir` 패키지이므로 EXE와 `_internal`
-디렉터리를 분리하면 실행할 수 없습니다.
+배포된 GitHub Release 자산은 Windows 10/11 x64용 단일 EXE입니다. 정식 버전의
+`Codebeamer-Automation-Suite-vX.Y.Z-windows-x64.exe`를 받아 그대로 실행합니다. PyInstaller `onefile`
+패키지이므로 압축 해제나 함께 둘 파일이 필요 없습니다. 익명 오프라인 샘플은 배포 파일에 넣지 않으며
+저장소의 `data/gui-offline-sample`에 있습니다.
 
 - `.xlsx`는 패키지에 포함된 의존성으로 지원합니다.
 - `.xls` 처리는 Windows에 설치된 데스크톱 Microsoft Excel이 필요합니다.
 - 현재 EXE는 코드 서명하지 않아 Windows SmartScreen 경고가 표시될 수 있습니다.
 - Release의 `SHA256SUMS.txt`와 GitHub attestation을 확인한 파일만 실행합니다.
-- PR·수동 실행 artifact는 7일간 보관되는 검증용 결과이며 GitHub Release가 아닙니다.
+- PR·수동 실행·`main` push artifact(EXE와 체크섬)는 7일간 보관되는 검증용 결과이며 GitHub Release가
+  아닙니다. 실행 전체가 성공한 실행의 artifact만 씁니다. 여러 커밋을 한 번에 push하면 push 끝 SHA 기준
+  artifact 하나만 만들어집니다.
 
 정식 태그는 `vX.Y.Z`, 릴리스 후보는 `vX.Y.Z-rc.N` 형식입니다. 태그 커밋이 `main` 이력에 포함되고
 태그의 기본 버전이 `VERSION`과 일치할 때만 Release가 게시됩니다. 따라서 아직 병합되지 않은 PR은
 배포에 포함되지 않습니다.
 
-다운로드, 압축 해제, 체크섬·attestation 확인, 버전 변경과 태그 생성 절차 및 현재 검증 한계는
-[Windows Portable ZIP 배포 가이드](./docs/windows-release.md)에 정리했습니다.
+다운로드, 체크섬·attestation 확인, 버전 변경과 태그 생성 절차 및 현재 검증 한계는
+[Windows 단일 EXE 배포 가이드](./docs/windows-release.md)에 정리했습니다.
 
 ## GUI 오프라인 예시 데이터
 
@@ -155,11 +161,12 @@ lint 규칙과 type check 범위는 `pyproject.toml`에 있고, CI의 `Lint and 
 
 전체 목록과 읽기 순서는 [문서 허브](./docs/index.md)에 있습니다. 자주 찾는 문서만 아래에 둡니다.
 
+- [처음 사용하는 분을 위한 안내](./docs/user-guide.md)
 - [기능 현황](./docs/feature-status.md)
 - [아키텍처](./docs/architecture.md)
 - [GUI 사용 가이드](./docs/gui-plan.md)
 - [CLI 사용 가이드](./docs/cli-guide.md)
-- [Windows Portable ZIP 배포 가이드](./docs/windows-release.md)
+- [Windows 단일 EXE 배포 가이드](./docs/windows-release.md)
 - [트러블슈팅](./docs/troubleshooting.md)
 
 ## UML 렌더링

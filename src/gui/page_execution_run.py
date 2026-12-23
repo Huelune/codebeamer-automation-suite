@@ -118,6 +118,8 @@ def create_validation_page():
             summary_parts.append(f"설정 오류 {config_errors}건")
         if config_warnings:
             summary_parts.append(f"설정 안내 {config_warnings}건")
+        if "blank_clear_cells" in summary_stats:
+            summary_parts.append(f"빈칸으로 덮어쓸 칸 {int(summary_stats['blank_clear_cells'])}개")
         summary_label.setText(" | ".join(summary_parts))
         page.has_blocking_issues = has_blocking_issues
         export_button.setEnabled(True)
@@ -258,6 +260,8 @@ def _initialize_upload_page(
     page.activity_table.setAlternatingRowColors(True)
     page.activity_table.setMinimumHeight(ACTIVITY_TABLE_MIN_HEIGHT)
     _configure_table_columns(page.activity_table, [140, 80, 160, 90, 95, 95, 80, 260])
+    # 열 너비를 보이는 줄로만 맞춘다. 모든 줄을 재면 건수가 많은 업로드에서 창이 응답 없음이 된다.
+    page.activity_table.horizontalHeader().setResizeContentsPrecision(0)
     activity_layout.addWidget(page.activity_table)
     page.detail_tabs.addTab(activity_tab, "진행 기록")
 
@@ -281,7 +285,6 @@ def _initialize_upload_page(
 
     page.activity_tab = activity_tab
     page.log_tab = log_tab
-    page.response_tab = response_tab
     layout.addWidget(page.detail_tabs, 1)
 
     page._activity_row_map = {}
@@ -328,7 +331,6 @@ def _initialize_upload_page(
         _set_activity_cell(row_index, 5, "")
         _set_activity_cell(row_index, 6, "")
         _set_activity_cell(row_index, 7, "업로드 시작")
-        _configure_table_columns(page.activity_table, [140, 80, 160, 90, 95, 95, 80, 260])
         page.activity_table.scrollToBottom()
 
     def record_activity_finished(
@@ -350,7 +352,6 @@ def _initialize_upload_page(
         _set_activity_cell(row_index, 5, finished_at)
         _set_activity_cell(row_index, 6, duration_text)
         _set_activity_cell(row_index, 7, message)
-        _configure_table_columns(page.activity_table, [140, 80, 160, 90, 95, 95, 80, 260])
         page.activity_table.scrollToBottom()
 
     def reset(total_count: int) -> None:
@@ -520,7 +521,7 @@ def create_result_page():
             and not getattr(failed_df, "empty", True)
             and "error_response_json" in failed_df.columns
         ):
-            page.response_view.setPlainText(str(failed_df.iloc[0].get("error_response_json") or ""))
+            page.response_view.setPlainText(gui_display_text(failed_df.iloc[0].get("error")))
         else:
             page.response_view.clear()
 

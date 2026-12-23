@@ -107,6 +107,24 @@ class ValidationPresenterTest(unittest.TestCase):
         self.assertIn("기존 위치", issue_df.iloc[0]["message"])
         self.assertIn("상위 행", issue_df.iloc[1]["message"])
 
+    def test_blank_clear_refusal_names_the_reason(self) -> None:
+        for reason, expected in (("mandatory", "필수"), ("status", "상태"), ("unsupported_type", "형식")):
+            with self.subTest(reason=reason):
+                row = pd.Series(
+                    {
+                        "payload_error": (
+                            "[BLANK_CLEAR_NOT_ALLOWED] field='담당' df_column='담당 열' _row_id=3 "
+                            f"reason={reason}"
+                        )
+                    }
+                )
+
+                column, field, message, action = ValidationPresenter.message_from_payload_error(row)
+
+                self.assertEqual((column, field), ("담당 열", "담당"))
+                self.assertIn(expected, message)
+                self.assertIn("빈칸이면 지우기", action)
+
     def test_missing_name_error_asks_to_fill_summary_or_id(self) -> None:
         row = pd.Series(
             {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import threading
 import unittest
@@ -18,6 +19,7 @@ from src.gui.tracker_bulk_update import BulkUpdateRunResult
 from src.gui.tracker_bulk_update import BulkUpdateRunStore
 from src.gui.tracker_bulk_update import TrackerBulkUpdateService
 from src.gui.tracker_bulk_update import bulk_run_server_key
+from src.gui.tracker_bulk_update_dialog import BulkItemIdDialog
 from src.gui.tracker_bulk_update_dialog import BulkUpdateRequest
 from src.gui.tracker_bulk_update_dialog import TrackerBulkUpdateDialog
 from src.gui.tracker_item_create_dialog import TrackerItemCreateDialog
@@ -413,6 +415,72 @@ class TrackerWorkspaceBulkUpdateTest(unittest.TestCase):
         self.assertEqual(len(bulk_calls), 1)
         self.assertEqual(bulk_calls[0][1], (1001,))
         self.assertIn("성공 1건", self.page.workspace_status_label.text())
+
+    def _click_bulk_ids(self, text: str, found: set[int], *, answer: bool = True) -> list[list[int]]:
+        """ID 창을 실제 생성자로 띄워 누르고, 제외 확인에 넘어온 ID를 돌려준다."""
+        asked: list[list[int]] = []
+        queries: list[str] = []
+
+        class _TypingDialog(BulkItemIdDialog):
+            def exec(self) -> int:
+                self.id_input.setPlainText(text)
+                self.confirm_button.click()
+                return self.result()
+
+        def search_items(_client, *, query_string, page, page_size, baseline_id=None):
+            del baseline_id
+            queries.append(query_string)
+            requested = re.search(r"item\.id IN \(([^)]*)\)", query_string).group(1)
+            ids = [int(value) for value in requested.split(",") if int(value) in found]
+            return {
+                "page": page,
+                "pageSize": page_size,
+                "total": len(ids),
+                "items": [{"id": i, "name": f"Item {i}", "tracker": {"id": 20}} for i in ids],
+            }
+
+        def confirm(_count: int, missing: list[int]) -> bool:
+            asked.append(missing)
+            return answer
+
+        with (
+            patch("src.gui.tracker_search_panel.BulkItemIdDialog", _TypingDialog),
+            patch.object(EditableWorkspaceClient, "search_items", search_items, create=True),
+            patch.object(self.panel, "_confirm_missing_ids", confirm),
+        ):
+            self.panel.bulk_ids_button.click()
+        self.id_queries = queries
+        return asked
+
+    def test_bulk_update_by_ids_skips_items_outside_the_tracker(self) -> None:
+        asked = self._click_bulk_ids("1001\n9999\n1001", {1001})
+        self._wait_for_bulk_run(self.panel._bulk_worker)
+
+        self.assertEqual(asked, [[9999]])
+        self.assertIn("tracker.id = 20", self.id_queries[0])
+        self.assertEqual([call[1] for call in self._bulk_calls()], [(1001,)])
+
+    def test_bulk_update_by_ids_does_not_write_when_refused_or_nothing_found(self) -> None:
+        self.assertEqual(self._click_bulk_ids("1001, 9999", {1001}, answer=False), [[9999]])
+        self.assertEqual(self._click_bulk_ids("9999", {1001}), [])
+        self.assertIn("찾지 못해", self.page.workspace_status_label.text())
+        self.assertEqual(self._click_bulk_ids("1001, ABC", {1001}), [])
+        self.assertEqual(self.id_queries, [])
+
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self._bulk_calls(), [])
+
+    def test_bulk_ids_are_checked_in_chunks(self) -> None:
+        text = " ".join(str(item_id) for item_id in range(1, 402))
+        asked = self._click_bulk_ids(text, set(range(1, 401)), answer=False)
+
+        self.assertEqual(len(self.id_queries), 3)
+        self.assertEqual(asked, [[401]])
+
+    def test_bulk_ids_button_is_closed_in_test_mode(self) -> None:
+        self.assertTrue(self.panel.bulk_ids_button.isEnabled())
+        self.panel.set_available(True, has_tracker=True, offline=True, historical=False)
+        self.assertFalse(self.panel.bulk_ids_button.isEnabled())
 
     def test_bulk_run_stopped_by_error_keeps_record_and_reports(self) -> None:
         EditableWorkspaceClient.bulk_error_on_call = 2

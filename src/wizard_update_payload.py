@@ -2,17 +2,23 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from itertools import zip_longest
 from typing import Any
 from typing import Literal
 from typing import overload
 
 import pandas as pd
 
+from .models import CONNECTED_FIELD_TYPE_VALUE_MODEL_MAP
+from .models import FieldValueType
 from .models import PayloadStatus
+from .models import PayloadTargetKind
+from .models import TrackerItemBase
+from .upload_policy import scope_applies_to_operation
 
 
 class WizardUpdatePayloadService:
-    """update/upsert 대상 판정, 기존 item 병합과 계층 검증을 담당한다."""
+    """update/upsert 대상 판정, 수정 요청 조립과 계층 검증을 담당한다."""
 
     def __init__(
         self,
@@ -22,10 +28,12 @@ class WizardUpdatePayloadService:
         build_row_item: Callable[..., Any],
         serialize_payload_value: Callable[[Any], Any],
         raise_payload_error: Callable[..., None],
+        blank_clear_values: Callable[[pd.Series, int], tuple[dict[str, Any], list[dict[str, Any]]]],
     ) -> None:
         self.state = state
         self.client = client
         self._build_row_item = build_row_item
+        self._blank_clear_values = blank_clear_values
         self._serialize_payload_value = serialize_payload_value
         self._raise_payload_error = raise_payload_error
 
@@ -354,7 +362,7 @@ class WizardUpdatePayloadService:
 
     @staticmethod
     def _custom_field_key(field_payload: Any) -> tuple[str, Any] | None:
-        """custom field 병합용 식별 키를 만든다."""
+        """보낼 표와 기존 표를 짝지을 식별 키를 만든다."""
         if not isinstance(field_payload, dict):
             return None
         field_id = field_payload.get("fieldId")
@@ -368,37 +376,85 @@ class WizardUpdatePayloadService:
             return ("name", field_name.casefold())
         return None
 
-    @classmethod
-    def _merge_custom_fields(
-        cls,
-        existing_fields: Any,
-        updated_fields: Any,
-    ) -> list[dict[str, Any]]:
-        """기존 custom field 목록에 수정 대상 field만 덮어쓴다."""
-        merged_fields: list[dict[str, Any]] = []
-        field_indexes: dict[tuple[str, Any], int] = {}
+    def _field_values(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """생성 payload 모양의 값을 `PUT /v3/items/{id}/fields`가 받는 field value 목록으로 바꾼다.
 
-        for existing_field in existing_fields if isinstance(existing_fields, list) else []:
-            if not isinstance(existing_field, dict):
+        이 요청은 기본 필드도 사용자 정의 필드처럼 필드 번호로 적어야 한다.
+        """
+        field_values: list[dict[str, Any]] = list(payload.get("customFields", []))
+        if self.state.schema_df is None:
+            return field_values
+        builtin_values: list[dict[str, Any]] = []
+        for _, field_row in self.state.schema_df.iterrows():
+            if field_row["payload_target_kind"] != PayloadTargetKind.BUILTIN_FIELD.value:
                 continue
-            merged_fields.append(deepcopy(existing_field))
-            field_key = cls._custom_field_key(existing_field)
-            if field_key is not None:
-                field_indexes[field_key] = len(merged_fields) - 1
+            tracker_field = TrackerItemBase._normalize_tracker_field_name(str(field_row["tracker_item_field"]))
+            payload_key = TrackerItemBase.PAYLOAD_FIELD_MAP[tracker_field]
+            if payload_key not in payload:
+                continue
+            value = payload[payload_key]
+            value_model = field_row["value_model"]
+            value_type = (
+                value_model.split("<", 1)[0]
+                if isinstance(value_model, str) and value_model
+                else CONNECTED_FIELD_TYPE_VALUE_MODEL_MAP.get(field_row["field_type"], FieldValueType.TEXT.value)
+            )
+            field_value: dict[str, Any] = {
+                "fieldId": int(field_row["field_id"]),
+                "name": field_row["field_name"],
+                "type": value_type,
+            }
+            if value_type == FieldValueType.CHOICE.value:
+                field_value["values"] = value if isinstance(value, list) else [] if value is None else [value]
+            else:
+                field_value["value"] = value
+            builtin_values.append(field_value)
+        return [*builtin_values, *field_values]
 
-        for updated_field in updated_fields if isinstance(updated_fields, list) else []:
-            if not isinstance(updated_field, dict):
-                continue
-            copied_field = deepcopy(updated_field)
-            field_key = cls._custom_field_key(updated_field)
-            if field_key is None or field_key not in field_indexes:
-                merged_fields.append(copied_field)
-                if field_key is not None:
-                    field_indexes[field_key] = len(merged_fields) - 1
-                continue
-            merged_fields[field_indexes[field_key]] = copied_field
+    def _fill_unmapped_table_cells(self, updated_fields: list[dict[str, Any]], existing_fields: Any) -> None:
+        """수정할 표에서 수정 범위로 매핑하지 않은 열에 기존 표의 같은 줄 값을 채우고 빈 줄을 뺀다.
 
-        return merged_fields
+        표는 통째로 바뀐다. 매핑하지 않은 열을 빼고 보내면 서버는 그 값을 지우는 것으로 보고, 잠긴 열이면
+        수정을 거절한다. 줄은 순서로 짝짓고, Excel보다 긴 기존 표의 남는 줄도 그 열의 값은 남긴다.
+        """
+        if self.state.schema_df is None:
+            return
+        mapped_columns = {
+            (info["table_field_name"], info["column_name"])
+            for df_col, info in self.state.table_field_mapping.items()
+            if scope_applies_to_operation(
+                self.state.selected_mapping_modes.get(df_col),
+                "update",
+                upload_mode=self.state.upload_mode,
+            )
+        }
+        for table_field in updated_fields:
+            if table_field.get("type") != FieldValueType.TABLE.value:
+                continue
+            table_schema = self.state.schema_df[self.state.schema_df["field_name"] == table_field["name"]].iloc[0]
+            unmapped_ids = {
+                column.get("id")
+                for column in table_schema["table_columns"]
+                if (table_field["name"], column.get("name")) not in mapped_columns
+            }
+            existing_rows = next(
+                (
+                    field.get("values")
+                    for field in existing_fields or []
+                    if self._custom_field_key(field) == self._custom_field_key(table_field)
+                ),
+                None,
+            )
+            kept_rows = [
+                [cell for cell in table_row if cell.get("fieldId") in unmapped_ids]
+                for table_row in existing_rows or []
+            ]
+            no_cells: list[dict[str, Any]] = []
+            table_field["values"] = [
+                [*new_cells, *kept_cells]
+                for new_cells, kept_cells in zip_longest(table_field["values"], kept_rows, fillvalue=no_cells)
+                if new_cells or any(cell.get("value") not in (None, "") or cell.get("values") for cell in kept_cells)
+            ]
 
     def _build_update_row_payload(
         self,
@@ -409,8 +465,12 @@ class WizardUpdatePayloadService:
         duplicate_item_ids: set[int],
         fetch_existing_item: bool,
         target_item_id: int | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        """단일 업데이트 행의 대상 id와 PUT payload를 계산한다."""
+    ) -> tuple[int, dict[str, Any], int]:
+        """단일 업데이트 행의 대상 id, PUT payload, 빈칸으로 지우는 필드 수를 계산한다.
+
+        이 행이 바꾸는 필드만 보낸다. 기존 item 전체를 다시 보내면 쓸 수 없는 필드가 하나만 있어도
+        서버가 수정을 거절한다.
+        """
         if target_item_id is None:
             target_item_id = self._resolve_update_target_item_id(
                 row,
@@ -427,10 +487,16 @@ class WizardUpdatePayloadService:
             operation="update",
         )
         partial_payload = self._serialize_payload_value(partial_item.to_dict())
+        builtin_clears, custom_clears = self._blank_clear_values(row, row_id)
+        # 빈 값(null, 빈 목록)은 모델 직렬화에서 빠지므로 직렬화한 뒤에 넣는다.
+        partial_payload.update(builtin_clears)
+        if custom_clears:
+            partial_payload["customFields"] = [*partial_payload.get("customFields", []), *custom_clears]
+        cleared_count = len(builtin_clears) + len(custom_clears)
 
         if not fetch_existing_item:
-            partial_payload["id"] = int(target_item_id)
-            return int(target_item_id), partial_payload
+            self._fill_unmapped_table_cells(partial_payload.get("customFields", []), None)
+            return int(target_item_id), {"fieldValues": self._field_values(partial_payload)}, cleared_count
 
         existing_item = self._existing_item(
             target_item_id,
@@ -455,18 +521,7 @@ class WizardUpdatePayloadService:
                     f"selected_tracker_id={selected_tracker_id}"
                 ),
             )
-        merged_payload = deepcopy(existing_item)
-
-        for payload_key, payload_value in partial_payload.items():
-            if payload_key == "customFields":
-                merged_payload["customFields"] = self._merge_custom_fields(
-                    merged_payload.get("customFields"),
-                    payload_value,
-                )
-                continue
-            merged_payload[payload_key] = payload_value
-
-        merged_payload["id"] = int(target_item_id)
-        return int(target_item_id), merged_payload
+        self._fill_unmapped_table_cells(partial_payload.get("customFields", []), existing_item.get("customFields"))
+        return int(target_item_id), {"fieldValues": self._field_values(partial_payload)}, cleared_count
 
 

@@ -2,6 +2,9 @@
 
 `Codebeamer Automation Suite` 문서의 시작점입니다.
 
+프로그램을 받아 쓰기만 할 분은 [처음 사용하는 분을 위한 안내](./user-guide.md)부터 봅니다. 아래 읽기
+순서는 개발과 유지보수를 위한 것입니다.
+
 ## 권장 읽기 순서
 
 1. [README](../README.md)
@@ -15,10 +18,11 @@
 9. [트래커 작업공간 GUI 기획 및 스토리보드](./tracker-workspace-gui-storyboard.md)
 10. [트래커 조회 서비스 계약](./tracker-query-service.md)
 11. [트래커 아이템 단건 생성·수정·상태 전환·삭제](./tracker-item-editor.md)
-12. [통합 실행 기록](./activity-history.md)
-13. [Codebeamer API 모니터](./api-monitor.md)
-14. [개발자 도구와 진단 패키지](./developer-tools.md)
-15. [트러블슈팅](./troubleshooting.md)
+12. [트래커 아이템 이관 도구](./tracker-item-migration.md)
+13. [통합 실행 기록](./activity-history.md)
+14. [Codebeamer API 모니터](./api-monitor.md)
+15. [개발자 도구와 진단 패키지](./developer-tools.md)
+16. [트러블슈팅](./troubleshooting.md)
 
 ## 감사·이력 문서
 
@@ -39,6 +43,10 @@ lint 규칙과 type check 범위는 저장소 루트 `pyproject.toml`에 정의�
 
 ## 문서별 역할
 
+- [처음 사용하는 분을 위한 안내](./user-guide.md)
+  Python·명령줄·git을 모르는 사용자를 위해 EXE 받기, 첫 실행, 테스트 모드, 서버 연결, 배치 업로드 단계와
+  자주 막히는 곳을 화면 순서대로 설명합니다.
+
 - [README](../README.md)
   저장소 소개, 빠른 시작, 개발 환경 준비와 현재 기본 실행 경로를 요약합니다.
 
@@ -50,6 +58,9 @@ lint 규칙과 type check 범위는 저장소 루트 `pyproject.toml`에 정의�
 
 - [Codebeamer 업로드 조사 정리](./codebeamer-upload-reference.md)
   다른 프로젝트에서 재사용할 수 있도록 Codebeamer 업로드에 필요한 API, schema 규칙, payload 규칙, 한계를 한 문서로 묶었습니다.
+
+- [업로드 기능 동작 정리](./upload-feature-guide.md)
+  현재 코드 기준으로 업로드 진입점, create/update/upsert 동작, Excel 해석, 검증, 업로드 순서, 오류·중단·결과와 코드·테스트 위치를 정리합니다.
 
 - [Codebeamer 프로젝트 시작 패키지](./codebeamer-project-start-kit.md)
   live tracker schema export와 시작 템플릿을 함께 사용하는 권장 시작 절차를 정리합니다.
@@ -82,7 +93,7 @@ lint 규칙과 type check 범위는 저장소 루트 `pyproject.toml`에 정의�
 
 - [트러블슈팅](./troubleshooting.md)
   자주 발생하는 에러와 대응 방법을 정리합니다.
-- [Windows Portable ZIP 배포](./windows-release.md)
+- [Windows 단일 EXE 배포](./windows-release.md)
   GitHub Release 자산의 지원 범위, 실행 방법과 배포 절차를 정리합니다.
 
 - [호환 경로 감사](./compatibility.md)

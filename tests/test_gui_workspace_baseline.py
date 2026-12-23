@@ -1023,6 +1023,7 @@ class TrackerWorkspaceBaselineTest(TrackerWorkspaceTestCase):
         self.assertTrue(search.selection_host.isHidden())
         self.assertTrue(search.search_table.isColumnHidden(0))
         self.assertFalse(search.bulk_update_button.isEnabled())
+        self.assertTrue(search.bulk_ids_button.isHidden())
 
         # 현재 이름으로는 두 개지만 Baseline 시점에는 하나만 이 이름을 가졌다.
         search.search_text_input.setText("Steering")

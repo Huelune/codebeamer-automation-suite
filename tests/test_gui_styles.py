@@ -87,6 +87,47 @@ class GuiStylesTest(unittest.TestCase):
         self.assertIn("QTableWidget QCheckBox", stylesheet)
         self.assertIn("checkmark.svg", stylesheet)
 
+    def test_spin_box_buttons_are_stacked_and_draw_arrows(self) -> None:
+        # 버튼 스타일이 없으면 windows11 스타일에서 버튼이 깨져 보인다.
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QDoubleSpinBox
+        from PySide6.QtWidgets import QSpinBox
+        from PySide6.QtWidgets import QStyle
+        from PySide6.QtWidgets import QStyleOptionSpinBox
+
+        app = QApplication.instance() or QApplication([])
+        old_sheet = app.styleSheet()
+        try:
+            for theme in ("kefico", "igloo"):
+                app.setStyleSheet(build_gui_stylesheet(theme))
+                for spin in (QSpinBox(), QDoubleSpinBox()):
+                    spin.resize(200, 30)
+                    image = spin.grab().toImage()
+                    option = QStyleOptionSpinBox()
+                    spin.initStyleOption(option)
+                    up, down = (
+                        spin.style().subControlRect(
+                            QStyle.ComplexControl.CC_SpinBox, option, control, spin
+                        )
+                        for control in (
+                            QStyle.SubControl.SC_SpinBoxUp,
+                            QStyle.SubControl.SC_SpinBoxDown,
+                        )
+                    )
+                    with self.subTest(theme=theme, widget=type(spin).__name__):
+                        self.assertEqual((up.left(), up.width()), (down.left(), 20))
+                        self.assertLess(up.bottom(), down.top())
+                        for rect in (up, down):
+                            center = image.copy(rect.adjusted(4, 1, -4, -1))
+                            darkest = min(
+                                center.pixelColor(x, y).lightness()
+                                for x in range(center.width())
+                                for y in range(center.height())
+                            )
+                            self.assertLess(darkest, 200)
+        finally:
+            app.setStyleSheet(old_sheet)
+
     def test_build_gui_stylesheet_uses_igloo_checkbox_colors(self) -> None:
         stylesheet = build_gui_stylesheet("igloo")
 

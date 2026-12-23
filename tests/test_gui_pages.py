@@ -149,6 +149,51 @@ class GuiPagesUploadPageTest(unittest.TestCase):
         self.assertEqual(page.progress_label.text(), "진행률 0.0% (0 / 3)")
         self.assertEqual(page.eta_label.text(), "예상 종료: -")
 
+    def test_activity_table_work_does_not_grow_with_recorded_rows(self) -> None:
+        """한 건마다 모든 줄의 너비를 다시 재면 건수가 많은 업로드에서 창이 응답 없음이 된다."""
+        from PySide6.QtWidgets import QStyledItemDelegate
+
+        measured_cells: list[int] = []
+
+        class CountingDelegate(QStyledItemDelegate):
+            def sizeHint(self, option, index):
+                measured_cells.append(index.row())
+                return super().sizeHint(option, index)
+
+        page = create_upload_page(lambda: None, lambda: None, lambda: None, lambda: None)
+        delegate = CountingDelegate(page.activity_table)
+        page.activity_table.setItemDelegate(delegate)
+        page.resize(1000, 800)
+        page.show()
+        self._app.processEvents()
+
+        def record(row: int) -> int:
+            measured_cells.clear()
+            page.record_activity_started(str(row), "a.xlsx", "수정", f"REQ-{row}", "10:00:00")
+            page.record_activity_finished(
+                str(row),
+                "a.xlsx",
+                "수정",
+                f"REQ-{row}",
+                status="성공",
+                finished_at="10:00:01",
+                duration_text="1초",
+                message="업로드 완료",
+            )
+            self._app.processEvents()
+            return len(measured_cells)
+
+        counts = [record(row) for row in range(200)]
+
+        self.assertGreater(counts[60], 0)
+        self.assertLessEqual(counts[199], counts[60])
+        # 긴 로그가 보이게 열 너비를 맞추는 동작은 남아 있어야 한다.
+        width_before = page.activity_table.columnWidth(2)
+        page.record_activity_started("long", "a.xlsx", "수정", "가" * 80, "10:00:00")
+        self._app.processEvents()
+        self.assertGreater(page.activity_table.columnWidth(2), width_before)
+        page.close()
+
     def test_file_selection_preview_table_uses_expanding_layout_space(self) -> None:
         page = create_file_selection_page(
             GuiSettings(),
@@ -351,6 +396,103 @@ class GuiPagesUploadPageTest(unittest.TestCase):
             page.close()
             self._app.setStyleSheet(previous_stylesheet)
 
+    def test_clear_blank_is_chosen_per_column(self) -> None:
+        def field(name: str, field_type: str = "TextField", **extra: object) -> dict[str, object]:
+            return {
+                "field_name": name,
+                "field_type": field_type,
+                "multiple_values": False,
+                "is_supported": True,
+                "mandatory": False,
+                "tracker_item_field": name,
+                "payload_target_kind": "custom_field",
+                **extra,
+            }
+
+        schema_df = pd.DataFrame([
+            field("Summary", tracker_item_field="name", payload_target_kind="builtin_field"),
+            field("Status", "OptionChoiceField", tracker_item_field="status", payload_target_kind="builtin_field"),
+            field("Must", mandatory=True),
+            field("Link", "UrlField"),
+            field("Note"),
+            field("Detail"),
+        ])
+        columns = ["Summary", "Status", "Must", "Link", "Note", "Detail"]
+        page = create_mapping_page(lambda *_args: None)
+
+        def load(upload_mode: str, saved: list[str]) -> None:
+            page.load_context(
+                upload_mode,
+                columns,
+                schema_df,
+                {column: column for column in columns},
+                {column: {"create": True, "update": True} for column in columns},
+                [],
+                {},
+                {},
+                {},
+                clear_blank_columns=saved,
+            )
+            page.show()
+            self._app.processEvents()
+
+        table = page.mapping_table
+        clear_column = next(
+            index
+            for index in range(table.columnCount())
+            if table.horizontalHeaderItem(index).text() == "빈칸이면 지우기"
+        )
+
+        def clear_box(column: str):
+            return table.cellWidget(columns.index(column), clear_column)
+
+        try:
+            self.assertIsNone(page.get_clear_blank_columns())  # 아직 불러오지 않았다
+
+            load("create", ["Note"])
+            self.assertTrue(table.isColumnHidden(clear_column))
+            self.assertFalse(page.clear_blank_all_checkbox.isVisible())
+            self.assertEqual(page.get_clear_blank_columns(), [])
+
+            # 저장해 둔 선택을 되살린다. 지울 수 없는 필드는 저장돼 있어도 고르지 않는다
+            load("upsert", ["Status", "Must", "Note", "없는 열"])
+            self.assertFalse(table.isColumnHidden(clear_column))
+            self.assertTrue(page.clear_blank_all_checkbox.isVisible())
+            self.assertEqual(page.get_clear_blank_columns(), ["Note"])
+            self.assertEqual(
+                {column: clear_box(column).isEnabled() for column in columns},
+                {"Summary": False, "Status": False, "Must": False, "Link": False, "Note": True, "Detail": True},
+            )
+            for column, reason in (("Status", "상태"), ("Must", "필수"), ("Link", "형식")):
+                self.assertIn(reason, clear_box(column).toolTip())
+            self.assertFalse(page.clear_blank_all_checkbox.isChecked())
+
+            page.clear_blank_all_checkbox.click()
+            self.assertEqual(page.get_clear_blank_columns(), ["Note", "Detail"])
+            clear_box("Note").click()
+            self.assertEqual(page.get_clear_blank_columns(), ["Detail"])
+            self.assertFalse(page.clear_blank_all_checkbox.isChecked())
+
+            # 수정 체크를 끈 열은 덮어쓰지 않으므로 지우지도 않는다. 다시 켜면 선택이 돌아온다
+            update_box = table.cellWidget(columns.index("Detail"), 1)
+            update_box.click()
+            self.assertFalse(clear_box("Detail").isEnabled())
+            self.assertEqual(page.get_clear_blank_columns(), [])
+            update_box.click()
+            self.assertEqual(page.get_clear_blank_columns(), ["Detail"])
+
+            # 지울 수 없는 필드로 매핑을 바꾸면 선택이 풀린다
+            field_combo = next(
+                table.cellWidget(columns.index("Detail"), index)
+                for index in range(table.columnCount())
+                if table.horizontalHeaderItem(index).text() == "Codebeamer 필드"
+            )
+            field_combo.setCurrentText("Must")
+            self.assertFalse(clear_box("Detail").isChecked())
+            self.assertEqual(page.get_clear_blank_columns(), [])
+        finally:
+            page.close()
+
     def test_root_item_page_is_a_concrete_widget_subclass(self) -> None:
         page = create_root_item_page(lambda *_args: None)
 
@@ -379,6 +521,26 @@ class GuiPagesUploadPageTest(unittest.TestCase):
             result_page.tables["success_df"].sizePolicy().verticalPolicy(),
             self._expanding_policy,
         )
+
+    def test_result_page_response_view_shows_failure_reason_with_field_name(self) -> None:
+        result_page = create_result_page()
+        reason = "{'message': 'Field with 1 id is not writable'} (필드: 1=Summary)"
+
+        result_page.set_results(
+            {
+                "failed_df": pd.DataFrame(
+                    [
+                        {
+                            "upload_name": "REQ-001",
+                            "error_response_json": {"message": "Field with 1 id is not writable"},
+                            "error": reason,
+                        }
+                    ]
+                )
+            }
+        )
+
+        self.assertEqual(result_page.response_view.toPlainText(), reason)
 
     def test_export_and_retry_buttons_follow_current_result_capabilities(self) -> None:
         validation_page = create_validation_page()
