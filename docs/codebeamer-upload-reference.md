@@ -139,6 +139,7 @@
 | `GET` | `/v3/users/findByEmail` | 사용자 이메일 조회 | helper 존재 |
 | `POST` | `/v3/users/search` | 사용자 검색 | helper 존재 |
 | `POST` | `/v3/trackers/{trackerId}/items` | 신규 item 생성 | `parentItemId` query 사용 가능 |
+| `PUT` | `/v3/items/{itemId}/fields` | 기존 item의 지정한 필드만 수정 | update/upsert, 작업공간 편집 |
 
 추가 동작:
 

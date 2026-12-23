@@ -319,21 +319,6 @@ class WizardPayloadMixin:
             df_col=df_col,
         )
 
-    @staticmethod
-    def _custom_field_key(field_payload: Any) -> tuple[str, Any] | None:
-        return WizardUpdatePayloadService._custom_field_key(field_payload)
-
-    @classmethod
-    def _merge_custom_fields(
-        cls,
-        existing_fields: Any,
-        updated_fields: Any,
-    ) -> list[dict[str, Any]]:
-        return WizardUpdatePayloadService._merge_custom_fields(
-            existing_fields,
-            updated_fields,
-        )
-
     def _build_update_row_payload(
         self,
         row: pd.Series,

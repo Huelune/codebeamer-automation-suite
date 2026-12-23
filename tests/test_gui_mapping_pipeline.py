@@ -214,9 +214,7 @@ class GuiMappingPipelineServiceTest(unittest.TestCase):
 
             self.assertFalse(validation_context.has_blocking_issues)
             payload = mapping_context.wizard.state.payload_df.iloc[0]["payload_json"]
-            self.assertEqual(payload["id"], 101)
-            self.assertEqual(payload["name"], "REQ-101")
-            self.assertEqual(payload["status"]["name"], "Review")
+            self.assertEqual([field["name"] for field in payload["fieldValues"]], ["Summary", "Status", "담당자"])
             self.assertEqual(UpdateModeFakeClient.all_get_item_calls, [])
 
             result = service.run_batch_upload(
@@ -232,26 +230,13 @@ class GuiMappingPipelineServiceTest(unittest.TestCase):
             self.assertTrue(result["failed_df"].empty)
             self.assertTrue(result["unresolved_df"].empty)
             self.assertEqual(UpdateModeFakeClient.all_get_item_calls, [101])
-            self.assertEqual(UpdateModeFakeClient.all_update_calls[0][0], 101)
-            self.assertEqual(UpdateModeFakeClient.all_update_calls[0][1]["name"], "REQ-101")
-            self.assertEqual(UpdateModeFakeClient.all_update_calls[0][1]["description"], "기존 설명")
-            self.assertEqual(UpdateModeFakeClient.all_update_calls[0][1]["status"]["name"], "Review")
-            self.assertEqual(
-                next(
-                    field["value"]
-                    for field in UpdateModeFakeClient.all_update_calls[0][1]["customFields"]
-                    if field["fieldId"] == 3
-                ),
-                "홍길동",
-            )
-            self.assertEqual(
-                next(
-                    field["value"]
-                    for field in UpdateModeFakeClient.all_update_calls[0][1]["customFields"]
-                    if field["fieldId"] == 999
-                ),
-                "보존",
-            )
+            item_id, sent = UpdateModeFakeClient.all_update_calls[0]
+            self.assertEqual(item_id, 101)
+            # 매핑하지 않은 설명과 '기타' 필드는 보내지 않는다.
+            self.assertEqual(set(sent), {"Summary", "Status", "담당자"})
+            self.assertEqual(sent["Summary"]["value"], "REQ-101")
+            self.assertEqual(sent["Status"]["values"][0]["name"], "Review")
+            self.assertEqual(sent["담당자"]["value"], "홍길동")
             self.assertEqual(mapping_context.representative_file_path, str(path))
 
     def test_run_batch_upload_uses_upsert_mode_for_create_and_update_rows(self) -> None:
@@ -324,7 +309,7 @@ class GuiMappingPipelineServiceTest(unittest.TestCase):
             self.assertEqual(UpsertModeFakeClient.all_create_item_calls[0]["payload"]["name"], "REQ-NEW")
             self.assertIsNone(UpsertModeFakeClient.all_create_item_calls[0]["parent_item_id"])
             self.assertEqual(UpsertModeFakeClient.all_update_calls[0][0], 101)
-            self.assertEqual(UpsertModeFakeClient.all_update_calls[0][1]["name"], "REQ-101")
+            self.assertEqual(UpsertModeFakeClient.all_update_calls[0][1]["Summary"]["value"], "REQ-101")
             phase_started_events = [event for event in emitted_events if event.get("type") == "phase_started"]
             phase_finished_events = [event for event in emitted_events if event.get("type") == "phase_finished"]
             self.assertEqual(

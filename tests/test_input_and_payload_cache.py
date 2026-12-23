@@ -69,7 +69,7 @@ class UpsertSchemaClient(StaticSchemaClient):
     def __init__(self, schema: list[dict[str, Any]]) -> None:
         super().__init__(schema)
         self.get_item_calls: list[int] = []
-        self.update_item_calls: list[tuple[int, dict[str, Any]]] = []
+        self.update_item_calls: list[tuple[int, list[dict[str, Any]]]] = []
         # 여기 없는 item 은 테스트가 고르는 트래커(2) 소속이다.
         self.item_tracker_ids: dict[int, int] = {}
         self.existing_custom_fields: list[dict[str, Any]] = []
@@ -83,8 +83,8 @@ class UpsertSchemaClient(StaticSchemaClient):
             "customFields": self.existing_custom_fields,
         }
 
-    def update_item(self, item_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-        self.update_item_calls.append((int(item_id), dict(payload)))
+    def update_item_fields(self, item_id: int, field_values: list[dict[str, Any]]) -> dict[str, Any]:
+        self.update_item_calls.append((int(item_id), list(field_values)))
         return {"id": int(item_id)}
 
 
@@ -962,8 +962,7 @@ class PayloadCacheWizardTest(unittest.TestCase):
 
     @staticmethod
     def _sent_table(client) -> list:
-        payload = client.update_item_calls[0][1]
-        return [field for field in payload.get("customFields", []) if field.get("fieldId") == 1000]
+        return [field for field in client.update_item_calls[0][1] if field["fieldId"] == 1000]
 
     def test_unmapped_table_columns_are_not_sent_on_update(self) -> None:
         """매핑에서 뺀 표 열을 보내면 기존 표가 잘린다. 매핑하지 않은 표는 그대로 둔다."""
@@ -1090,7 +1089,7 @@ class PayloadCacheWizardTest(unittest.TestCase):
         payload = wizard.build_payloads(force=True, fetch_existing_items=False).iloc[0]["payload_json"]
 
         self.assertEqual(
-            [[cell["value"] for cell in row] for row in payload["customFields"][0]["values"]],
+            [[cell["value"] for cell in row] for row in payload["fieldValues"][1]["values"]],
             [["new0"], ["new2"]],
         )
 
@@ -1147,15 +1146,133 @@ class PayloadCacheWizardTest(unittest.TestCase):
 
         wizard.update_items(dry_run=False)
 
-        payloads = dict(client.update_item_calls)
-        self.assertEqual(sorted(payloads), [101, 102])
-        notes = {
-            item_id: next(field["value"] for field in payload["customFields"] if field["fieldId"] == 3)
-            for item_id, payload in payloads.items()
+        sent = {
+            item_id: {field["name"]: field["value"] for field in field_values}
+            for item_id, field_values in client.update_item_calls
         }
-        self.assertEqual(notes, {101: "v1", 102: "v2"})
         # Summary를 비운 행은 이름을 바꾸지 않는다.
-        self.assertEqual(payloads[102]["name"], "기존-102")
+        self.assertEqual(sent, {101: {"Summary": "REQ-101", "비고": "v1"}, 102: {"비고": "v2"}})
+
+    def test_update_sends_only_mapped_fields(self) -> None:
+        """매핑하지 않은 필드를 다시 보내면 그 필드를 쓸 수 없는 아이템의 수정을 서버가 거절한다."""
+        client = UpsertSchemaClient(self.NOTE_SCHEMA)
+        client.existing_custom_fields = [
+            {"fieldId": 3, "name": "비고", "type": "TextFieldValue", "value": "기존"},
+            {"fieldId": 999, "name": "잠긴 필드", "type": "TextFieldValue", "value": "잠김"},
+        ]
+        row = {"id": 101, "요약": "REQ-101", "비고": "v1", "_excel_row": 2, "_summary_indent": 0}
+        wizard = self._note_wizard(client, [row], upload_mode="update")
+
+        wizard.update_items(dry_run=False)
+
+        self.assertEqual(
+            client.update_item_calls,
+            [
+                (
+                    101,
+                    [
+                        {"fieldId": 1, "name": "Summary", "type": "TextFieldValue", "value": "REQ-101"},
+                        {"fieldId": 3, "name": "비고", "type": "TextFieldValue", "value": "v1"},
+                    ],
+                )
+            ],
+        )
+
+    def test_update_row_without_values_is_not_sent(self) -> None:
+        client = UpsertSchemaClient(self.NOTE_SCHEMA)
+        row = {"id": 101, "요약": None, "비고": None, "_excel_row": 2, "_summary_indent": 0}
+        wizard = self._note_wizard(client, [row], upload_mode="update")
+
+        result = wizard.update_items(dry_run=False)
+
+        self.assertEqual(client.update_item_calls, [])
+        self.assertEqual(result["success_df"]["updated_item_id"].tolist(), [101])
+
+    def test_update_sends_builtin_fields_as_field_values(self) -> None:
+        schema = [
+            {"id": 3, "name": "Summary", "type": "TextField", "trackerItemField": "name"},
+            {
+                "id": 80,
+                "name": "Description",
+                "type": "WikiTextField",
+                "trackerItemField": "description",
+                "valueModel": "WikiTextFieldValue",
+            },
+            {
+                "id": 7,
+                "name": "Status",
+                "type": "OptionChoiceField",
+                "trackerItemField": "status",
+                "valueModel": "ChoiceFieldValue<ChoiceOptionReference>",
+                "options": [{"id": 1, "name": "New", "type": "ChoiceOptionReference"}],
+            },
+            {
+                "id": 17,
+                "name": "Subjects",
+                "type": "TrackerItemChoiceField",
+                "trackerItemField": "subjects",
+                "valueModel": "ChoiceFieldValue<TrackerItemReference>",
+                "referenceType": "TrackerItemReference",
+                "multipleValues": True,
+            },
+            {
+                "id": 8,
+                "name": "Start Date",
+                "type": "DateField",
+                "trackerItemField": "startDate",
+                "valueModel": "DateFieldValue",
+            },
+            {
+                "id": 19,
+                "name": "Story Points",
+                "type": "IntegerField",
+                "trackerItemField": "storyPoints",
+                "valueModel": "IntegerFieldValue",
+            },
+        ]
+        client = UpsertSchemaClient(schema)
+        wizard = CodebeamerUploadWizard(
+            client=client,
+            processor=HierarchyProcessor(summary_col="Summary"),
+            mapper=MappingService(),
+        )
+        wizard.select_project(1)
+        wizard.select_tracker(2)
+        wizard.state.upload_mode = "update"
+        row = {
+            "id": 101,
+            "Summary": "REQ-101",
+            "Description": "설명",
+            "Status": "New",
+            "Subjects": "[55]",
+            "Start Date": "2026-12-23",
+            "Story Points": 5,
+            "_excel_row": 2,
+            "_summary_indent": 0,
+        }
+        wizard.load_raw_dataframe(pd.DataFrame([row], dtype=object), list_cols=[])
+        mapping = {str(field["name"]): str(field["name"]) for field in schema}
+        wizard.load_schema_and_compare(mapping)
+        wizard.process_option_mapping(mapping)
+
+        wizard.update_items(dry_run=False)
+
+        sent = {field.pop("fieldId"): field for field in client.update_item_calls[0][1]}
+        self.assertEqual(sent[3], {"name": "Summary", "type": "TextFieldValue", "value": "REQ-101"})
+        self.assertEqual(sent[80], {"name": "Description", "type": "WikiTextFieldValue", "value": "설명"})
+        self.assertEqual((sent[7]["type"], [value["id"] for value in sent[7]["values"]]), ("ChoiceFieldValue", [1]))
+        self.assertEqual(
+            sent[17],
+            {
+                "name": "Subjects",
+                "type": "ChoiceFieldValue",
+                "values": [{"id": 55, "type": "TrackerItemReference"}],
+            },
+        )
+        self.assertEqual(sent[8]["type"], "DateFieldValue")
+        self.assertTrue(sent[8]["value"].startswith("2026-12-23"))
+        self.assertEqual(sent[19], {"name": "Story Points", "type": "IntegerFieldValue", "value": 5})
+        self.assertEqual(len(sent), 6)
 
     def test_new_item_without_summary_is_blocked(self) -> None:
         client = UpsertSchemaClient(self.NOTE_SCHEMA)
@@ -1305,11 +1422,9 @@ class PayloadCacheWizardTest(unittest.TestCase):
         self.assertEqual(client.create_item_calls[0]["payload"]["description"], "생성 설명")
         self.assertNotIn("customFields", client.create_item_calls[0]["payload"])
         self.assertEqual(client.update_item_calls[0][0], 101)
-        self.assertEqual(client.update_item_calls[0][1]["name"], "Update Row")
-        self.assertEqual(client.update_item_calls[0][1].get("description"), None)
         self.assertEqual(
-            client.update_item_calls[0][1]["customFields"],
-            [{"fieldId": 3, "name": "비고", "type": "TextFieldValue", "value": "수정 비고"}],
+            {field["name"]: field["value"] for field in client.update_item_calls[0][1]},
+            {"Summary": "Update Row", "비고": "수정 비고"},
         )
         self.assertEqual(len(upload_result["success_df"]), 2)
 

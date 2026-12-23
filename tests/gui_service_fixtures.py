@@ -209,8 +209,8 @@ class UpdateModeFakeClient(FakeClient):
             ],
         }
 
-    def update_item(self, item_id: int, payload: dict):
-        self.__class__.all_update_calls.append((int(item_id), dict(payload)))
+    def update_item_fields(self, item_id: int, field_values: list[dict]):
+        self.__class__.all_update_calls.append((int(item_id), {field["name"]: field for field in field_values}))
         return {"id": int(item_id)}
 
 
