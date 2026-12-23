@@ -22,6 +22,8 @@ from openpyxl import Workbook
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment
 
+from src.gui.upload_workbook_tools import UploadWorkbookService
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "migrate_tracker_items.py"
 _spec = importlib.util.spec_from_file_location("migrate_tracker_items", SCRIPT)
@@ -1540,6 +1542,114 @@ class MainTest(unittest.TestCase):
         code, text = self.run_main("analyze", str(a), str(b), "--header-row", "0")
         self.assertEqual((code, "1 이상" in text), (1, True))
         self.assert_safe_screen(text)
+
+    def make_failed(self) -> tuple[Path, Path]:
+        """업로드 파일과, 앱이 그 업로드에서 내보내는 실패 보고서를 만든다."""
+        upload = write_export(
+            self.dir / "up_secret.xlsx",
+            ["id", "Summary", "secret_col"],
+            [
+                [None, "secret new", "secret_v"],
+                [101, "secret one", "=secret"],
+                [None, None, "secret second"],
+                [102, "secret two", "secret_x"],
+                [103, "secret three", "secret_y"],
+            ],
+            indents=[0, 1, 0, 2, 0],
+        )
+        workbook = load_workbook(upload)
+        workbook.worksheets[0]["C3"].data_type = "s"  # convert는 '='로 시작하는 값을 글자로 쓴다
+        workbook.save(upload)
+        locked = "{{'message': 'Field with {} id is not writable on source status 5 or on target status: 5'}}"
+        created = pd.DataFrame([{"phase": "insert", "upload_name": "secret new", "error": "secret reason"}])
+        updated = pd.DataFrame(
+            [
+                {"phase": "update", "target_item_id": item_id, "error": error}
+                for item_id, error in (
+                    (101, locked.format(3)),
+                    (102, "secret other reason"),
+                    (103, locked.format(1001)),
+                )
+            ]
+        )
+        report = self.dir / "report_secret.xlsx"
+        # 생성 실패와 합치면 대상 아이템 ID가 실수가 되어 보고서에 101.0으로 적힌다
+        UploadWorkbookService().export_failed_upload_report(
+            pd.concat([created, updated], ignore_index=True), None, report
+        )
+        return upload, report
+
+    def test_extract_writes_only_items_locked_by_status(self) -> None:
+        upload, report = self.make_failed()
+        code, text = self.run_main("extract", str(upload), str(report))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "[추출] 상태 때문에 수정이 거절된 아이템 2건을 담았습니다.")
+        self.assertIn("  거절된 필드 번호: 3번 1건, 1001번 1건", lines)
+        self.assertIn("  다른 이유로 실패해 뺀 항목: 2건", lines)
+        self.assertNotIn("찾지 못한", text)
+        self.assertIn("배치 작업의 '기존 수정'으로", text)
+        sheet = load_workbook(script.failed_path(upload)).worksheets[0]
+        self.assertEqual(
+            [[cell.value for cell in row] for row in sheet.iter_rows()],
+            [
+                ["id", "Summary", "secret_col"],
+                [101, "secret one", "=secret"],
+                [None, None, "secret second"],
+                [103, "secret three", "secret_y"],
+            ],
+        )
+        self.assertEqual(sheet["C2"].data_type, "s")
+        # 상위 행이 빠지므로 들여쓰기를 남기면 업로드가 계층 오류로 멈춘다
+        self.assertEqual({cell.alignment.indent for cell in sheet["B"]}, {0})
+
+    def test_extract_reports_items_missing_from_upload_file(self) -> None:
+        upload, report = self.make_failed()
+        workbook = load_workbook(upload)
+        workbook.worksheets[0].delete_rows(6)
+        workbook.save(upload)
+        code, text = self.run_main("extract", str(upload), str(report))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        self.assertIn("아이템 1건을 담았습니다", text)
+        self.assertIn("  거절된 필드 번호: 3번 1건", text.splitlines())
+        self.assertIn("업로드 파일에서 찾지 못한 아이템 1건", text)
+
+    def test_extract_stops_when_nothing_can_be_extracted(self) -> None:
+        upload, report = self.make_failed()
+        other = write_export(self.dir / "other_secret.xlsx", ["ID", "Summary"], [[1, "secret one"]])
+        no_locked = self.dir / "no_locked_secret.xlsx"
+        UploadWorkbookService().export_failed_upload_report(
+            pd.DataFrame([{"phase": "insert", "error": "secret reason"}]), None, no_locked
+        )
+        cases = [
+            ((other, report), "업로드 파일에서 실패한 아이템을 하나도 찾지 못했습니다"),
+            ((upload, no_locked), "상태 때문에 거절된 항목이 없습니다"),
+            ((report, upload), "실패 보고서가 아닙니다"),
+            ((upload, self.dir / "none_secret.xlsx"), "실패 보고서 파일을 찾지 못했습니다"),
+        ]
+        for (first, second), message in cases:
+            with self.subTest(message=message):
+                code, text = self.run_main("extract", str(first), str(second))
+                self.assertEqual(code, 1)
+                self.assertIn(message, text)
+                self.assert_safe_screen(text)
+                self.assertFalse(script.failed_path(first).exists())
+
+    def test_extract_reads_drm_files_through_excel(self) -> None:
+        upload, report = self.make_failed()
+        views = {upload: self.lock(upload), report: self.lock(report)}
+        opened: list[str] = []
+        with mock.patch.object(
+            script.ExcelReader, "_create_xlwings_app", side_effect=lambda **_: self.fake_excel(views, opened)
+        ):
+            code, text = self.run_main("extract", str(upload), str(report))
+        self.assertEqual(code, 0, text)
+        self.assert_safe_screen(text)
+        self.assertEqual(set(opened), {str(upload), str(report)})
+        sheet = load_workbook(script.failed_path(upload)).worksheets[0]
+        self.assertEqual([cell.value for cell in sheet["A"]], ["id", 101, None, 103])
 
     def lock(self, path: Path) -> Path:
         """path를 DRM 문서처럼 zip이 아닌 파일로 바꾸고, Excel이 보여 줄 평문은 따로 남겨 그 경로를 돌려준다."""
