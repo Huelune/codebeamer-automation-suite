@@ -41,8 +41,14 @@ class StaticSchemaClient:
 
 
 class FailingSchemaClient(StaticSchemaClient):
+    response_payload: dict[str, Any] = {
+        "message": "Invalid tracker item",
+        "details": {"field": "Status"},
+    }
+
     def create_item(self, tracker_id: int, payload: dict[str, Any], parent_item_id: int | None = None):
         del tracker_id, payload, parent_item_id
+        response_payload = self.response_payload
 
         class UploadError(Exception):
             def __init__(self) -> None:
@@ -51,10 +57,7 @@ class FailingSchemaClient(StaticSchemaClient):
                     (),
                     {
                         "status_code": 400,
-                        "json": staticmethod(lambda: {
-                            "message": "Invalid tracker item",
-                            "details": {"field": "Status"},
-                        }),
+                        "json": staticmethod(lambda: response_payload),
                     },
                 )()
                 super().__init__("upload failed")
@@ -1428,6 +1431,28 @@ class PayloadCacheWizardTest(unittest.TestCase):
             saved_failure = json.loads(first_line)
             self.assertEqual(saved_failure["error_status_code"], 400)
             self.assertEqual(saved_failure["error_response_json"]["message"], "Invalid tracker item")
+
+    def test_upload_failure_names_field_from_response_id(self) -> None:
+        """서버가 필드 번호만 돌려줘도 실패 사유에 필드 이름을 붙이고, 원본 응답은 바꾸지 않는다."""
+        cases = (
+            ("Field with 1 id is not writable", " (필드: 1=Summary)"),
+            ("Field with 999 id is not writable", ""),
+        )
+        for server_message, expected_suffix in cases:
+            with self.subTest(server_message=server_message):
+                client = FailingSchemaClient(self.schema)
+                client.response_payload = {"message": server_message, "resourceUri": "/"}
+                self.client = client
+                wizard = self._build_wizard()
+                events: list[dict[str, Any]] = []
+
+                result = wizard.upload(dry_run=False, event_callback=events.append)
+
+                failed_row = result["failed_df"].iloc[0]
+                self.assertEqual(failed_row["error"], str(client.response_payload) + expected_suffix)
+                self.assertEqual(failed_row["error_response_json"], client.response_payload)
+                failed_event = next(event for event in events if event["type"] == "row_failed")
+                self.assertEqual(failed_event["message"], failed_row["error"])
 
 
 if __name__ == "__main__":

@@ -522,7 +522,7 @@ def create_result_page():
             and not getattr(failed_df, "empty", True)
             and "error_response_json" in failed_df.columns
         ):
-            page.response_view.setPlainText(str(failed_df.iloc[0].get("error_response_json") or ""))
+            page.response_view.setPlainText(gui_display_text(failed_df.iloc[0].get("error")))
         else:
             page.response_view.clear()
 
