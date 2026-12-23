@@ -252,6 +252,37 @@ class WindowUploadRepeatGuardTest(unittest.TestCase):
         self.assertEqual(len(_RecordingWorker.started), 1)
         self.assertEqual(len(_AnswerBox.asked), 1)
 
+    def test_row_failures_keep_the_detail_tab_the_user_opened(self) -> None:
+        """실패가 생기거나 업로드가 끝나도 보고 있던 탭을 바꾸지 않고, 실패 응답 내용만 갱신한다."""
+        window = self.window
+        page = window.upload_page
+        response = {"message": "Field is not writable"}
+        failed_row = {"_row_id": 0, "upload_name": "REQ-001", "phase": "update"}
+        for index in range(page.detail_tabs.count()):
+            with self.subTest(tab=page.detail_tabs.tabText(index)):
+                page.detail_tabs.setCurrentIndex(index)
+                page.response_view.clear()
+
+                window._on_upload_event(
+                    {**failed_row, "type": "row_failed", "message": str(response), "response_json": response}
+                )
+
+                self.assertEqual(page.detail_tabs.currentIndex(), index)
+                self.assertEqual(page.response_view.toPlainText(), str(response))
+
+                page.response_view.clear()
+                window._on_upload_finished(
+                    {
+                        **self._finished_result(),
+                        "failed_df": pd.DataFrame(
+                            [{**failed_row, "error_response_json": response, "error": str(response)}]
+                        ),
+                    }
+                )
+
+                self.assertEqual(page.detail_tabs.currentIndex(), index)
+                self.assertEqual(page.response_view.toPlainText(), str(response))
+
     def test_upload_failure_message_hides_server_address(self) -> None:
         shown: list[str] = []
         window = self.window

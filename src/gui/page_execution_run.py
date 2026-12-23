@@ -283,7 +283,6 @@ def _initialize_upload_page(
 
     page.activity_tab = activity_tab
     page.log_tab = log_tab
-    page.response_tab = response_tab
     layout.addWidget(page.detail_tabs, 1)
 
     page._activity_row_map = {}
