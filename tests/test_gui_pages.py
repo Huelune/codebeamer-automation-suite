@@ -149,6 +149,51 @@ class GuiPagesUploadPageTest(unittest.TestCase):
         self.assertEqual(page.progress_label.text(), "진행률 0.0% (0 / 3)")
         self.assertEqual(page.eta_label.text(), "예상 종료: -")
 
+    def test_activity_table_work_does_not_grow_with_recorded_rows(self) -> None:
+        """한 건마다 모든 줄의 너비를 다시 재면 건수가 많은 업로드에서 창이 응답 없음이 된다."""
+        from PySide6.QtWidgets import QStyledItemDelegate
+
+        measured_cells: list[int] = []
+
+        class CountingDelegate(QStyledItemDelegate):
+            def sizeHint(self, option, index):
+                measured_cells.append(index.row())
+                return super().sizeHint(option, index)
+
+        page = create_upload_page(lambda: None, lambda: None, lambda: None, lambda: None)
+        delegate = CountingDelegate(page.activity_table)
+        page.activity_table.setItemDelegate(delegate)
+        page.resize(1000, 800)
+        page.show()
+        self._app.processEvents()
+
+        def record(row: int) -> int:
+            measured_cells.clear()
+            page.record_activity_started(str(row), "a.xlsx", "수정", f"REQ-{row}", "10:00:00")
+            page.record_activity_finished(
+                str(row),
+                "a.xlsx",
+                "수정",
+                f"REQ-{row}",
+                status="성공",
+                finished_at="10:00:01",
+                duration_text="1초",
+                message="업로드 완료",
+            )
+            self._app.processEvents()
+            return len(measured_cells)
+
+        counts = [record(row) for row in range(200)]
+
+        self.assertGreater(counts[60], 0)
+        self.assertLessEqual(counts[199], counts[60])
+        # 긴 로그가 보이게 열 너비를 맞추는 동작은 남아 있어야 한다.
+        width_before = page.activity_table.columnWidth(2)
+        page.record_activity_started("long", "a.xlsx", "수정", "가" * 80, "10:00:00")
+        self._app.processEvents()
+        self.assertGreater(page.activity_table.columnWidth(2), width_before)
+        page.close()
+
     def test_file_selection_preview_table_uses_expanding_layout_space(self) -> None:
         page = create_file_selection_page(
             GuiSettings(),
