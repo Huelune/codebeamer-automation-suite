@@ -33,7 +33,7 @@ PyInstaller `onefile` 패키지이므로 설치 프로그램, 관리자 권한, 
 EXE가 있는 폴더에서 다음 명령을 실행하면 GUI를 열지 않고 패키지 버전을 확인할 수 있습니다.
 
 ```powershell
-.\Codebeamer-Automation-Suite-v0.2.0-windows-x64.exe --version
+.\Codebeamer-Automation-Suite-v0.3.0-windows-x64.exe --version
 ```
 
 GUI를 화면에 띄우지 않고 기동만 확인하려면 `--smoke-test`를 붙여 실행합니다. 종료 코드 0이면 정상입니다.
@@ -85,7 +85,7 @@ SmartScreen 경고가 없다는 사실만으로 파일이 안전하다고 판단
 Release 자산을 받은 폴더에서 PowerShell을 열고 다음 명령을 실행합니다.
 
 ```powershell
-Get-FileHash .\Codebeamer-Automation-Suite-v0.2.0-windows-x64.exe -Algorithm SHA256
+Get-FileHash .\Codebeamer-Automation-Suite-v0.3.0-windows-x64.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -99,7 +99,7 @@ Get-Content .\SHA256SUMS.txt
 생성됐는지 다음과 같이 확인할 수 있습니다.
 
 ```powershell
-gh attestation verify .\Codebeamer-Automation-Suite-v0.2.0-windows-x64.exe --repo Huelune/codebeamer-automation-suite
+gh attestation verify .\Codebeamer-Automation-Suite-v0.3.0-windows-x64.exe --repo Huelune/codebeamer-automation-suite
 ```
 
 검증은 EXE 내용 자체를 대상으로 하므로 이름을 바꿔도 통과하지만, 내용이 바뀌면 통과하지 않습니다.
