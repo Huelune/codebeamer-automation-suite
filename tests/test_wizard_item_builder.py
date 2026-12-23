@@ -99,7 +99,7 @@ class WizardItemBuilderServiceTest(unittest.TestCase):
         self.assertEqual(len(fields), 1)
 
     def test_update_with_only_some_table_columns_sends_only_those_columns(self) -> None:
-        """수정은 기존 표를 통째로 바꾼다. 매핑하지 않은 열은 보내지 않아 빈칸이 된다."""
+        """매핑하지 않은 열은 여기서 만들지 않는다. 기존 값은 수정 payload를 합칠 때 채운다."""
         row = self._two_column_table()
         self.state.upload_mode = "update"
 

@@ -69,6 +69,7 @@ class UpsertSchemaClient(StaticSchemaClient):
         self.update_item_calls: list[tuple[int, dict[str, Any]]] = []
         # 여기 없는 item 은 테스트가 고르는 트래커(2) 소속이다.
         self.item_tracker_ids: dict[int, int] = {}
+        self.existing_custom_fields: list[dict[str, Any]] = []
 
     def get_item(self, item_id: int) -> dict[str, Any]:
         self.get_item_calls.append(int(item_id))
@@ -76,7 +77,7 @@ class UpsertSchemaClient(StaticSchemaClient):
             "id": int(item_id),
             "name": f"기존-{item_id}",
             "tracker": {"id": self.item_tracker_ids.get(int(item_id), 2), "type": "TrackerReference"},
-            "customFields": [],
+            "customFields": self.existing_custom_fields,
         }
 
     def update_item(self, item_id: int, payload: dict[str, Any]) -> dict[str, Any]:
@@ -925,6 +926,7 @@ class PayloadCacheWizardTest(unittest.TestCase):
         *,
         upload_mode: str = "update",
         selected_mapping_modes=None,
+        table_rows: tuple[tuple[str | None, str | None], ...] = (("a1", "e1"),),
     ) -> CodebeamerUploadWizard:
         wizard = CodebeamerUploadWizard(
             client=client,
@@ -939,12 +941,13 @@ class PayloadCacheWizardTest(unittest.TestCase):
                 [
                     {
                         "id": 101,
-                        "요약": "REQ-101",
-                        "Steps.Action": "a1",
-                        "Steps.Expected": "e1",
-                        "_excel_row": 2,
+                        "요약": "REQ-101" if index == 0 else None,
+                        "Steps.Action": action,
+                        "Steps.Expected": expected,
+                        "_excel_row": 2 + index,
                         "_summary_indent": 0,
                     }
+                    for index, (action, expected) in enumerate(table_rows)
                 ],
                 dtype=object,
             ),
@@ -986,22 +989,110 @@ class PayloadCacheWizardTest(unittest.TestCase):
 
         self.assertEqual(self._sent_table(client), [])
 
-    def test_update_with_only_some_table_columns_replaces_the_table(self) -> None:
-        """수정은 기존 표를 통째로 바꾼다. 매핑한 열만 보내고 나머지 열은 빈칸이 된다."""
+    def _existing_table_client(self, *rows: tuple[str | None, str | None]) -> UpsertSchemaClient:
+        """서버에 (Action, Expected) 줄이 이미 있는 아이템을 돌려주는 client."""
         client = UpsertSchemaClient(self.TABLE_SCHEMA)
+        client.existing_custom_fields = [
+            {
+                "fieldId": 1000,
+                "name": "Steps",
+                "type": "TableFieldValue",
+                "values": [
+                    [
+                        {"fieldId": 1001, "name": "Action", "type": "WikiTextFieldValue", "value": action},
+                        {"fieldId": 1002, "name": "Expected", "type": "WikiTextFieldValue", "value": expected},
+                    ]
+                    for action, expected in rows
+                ],
+            }
+        ]
+        return client
+
+    def _sent_rows(self, client) -> list[dict[str, Any]]:
+        table = self._sent_table(client)
+        self.assertEqual(len(table), 1)
+        return [{cell["name"]: cell["value"] for cell in row} for row in table[0]["values"]]
+
+    def test_update_keeps_unmapped_table_column_row_by_row(self) -> None:
+        """매핑하지 않은 열을 빼고 보내면 서버가 지우는 것으로 보고, 잠긴 열이면 수정을 거절한다."""
+        client = self._existing_table_client(("old0", "e0"), ("old1", "e1"), ("old2", "e2"), ("old3", None))
+        # 둘째 줄의 Action은 빈칸이다. 줄을 버리면 셋째 줄 값이 둘째 줄의 Expected에 붙는다.
+        wizard = self._table_wizard(
+            client,
+            {"요약": "Summary", "Steps.Action": "Steps"},
+            table_rows=(("new0", None), (None, None), ("new2", None)),
+        )
+
+        wizard.update_items(dry_run=False)
+
+        self.assertEqual(
+            self._sent_rows(client),
+            [{"Action": "new0", "Expected": "e0"}, {"Expected": "e1"}, {"Action": "new2", "Expected": "e2"}],
+        )
+
+    def test_update_keeps_unmapped_values_of_rows_missing_from_excel(self) -> None:
+        client = self._existing_table_client(("old0", "e0"), ("old1", "e1"))
         wizard = self._table_wizard(client, {"요약": "Summary", "Steps.Action": "Steps"})
 
         wizard.update_items(dry_run=False)
 
-        table = self._sent_table(client)
-        self.assertEqual(len(table), 1)
+        self.assertEqual(self._sent_rows(client), [{"Action": "a1", "Expected": "e0"}, {"Expected": "e1"}])
+
+    def test_update_adds_table_rows_beyond_the_existing_table(self) -> None:
+        client = self._existing_table_client(("old0", "e0"))
+        wizard = self._table_wizard(
+            client,
+            {"요약": "Summary", "Steps.Action": "Steps"},
+            table_rows=(("new0", None), (None, None), ("new2", None)),
+        )
+
+        wizard.update_items(dry_run=False)
+
+        self.assertEqual(self._sent_rows(client), [{"Action": "new0", "Expected": "e0"}, {"Action": "new2"}])
+
+    def test_update_keeps_table_column_mapped_only_for_create(self) -> None:
+        client = self._existing_table_client(("old0", "e0"))
+        wizard = self._table_wizard(
+            client,
+            {"요약": "Summary", "Steps.Action": "Steps", "Steps.Expected": "Steps"},
+            upload_mode="upsert",
+            selected_mapping_modes={"Steps.Expected": {"create": True, "update": False}},
+        )
+
+        wizard.upsert_items(dry_run=False)
+
+        self.assertEqual(self._sent_rows(client), [{"Action": "a1", "Expected": "e0"}])
+
+    def test_clearing_mapped_table_columns_keeps_unmapped_column(self) -> None:
+        client = self._existing_table_client(("old0", "e0"), ("old1", None))
+        wizard = self._table_wizard(
+            client,
+            {"요약": "Summary", "Steps.Action": "Steps"},
+            table_rows=((None, None),),
+        )
+        wizard.state.clear_blank_columns = ["Steps.Action"]
+
+        wizard.update_items(dry_run=False)
+
+        self.assertEqual(self._sent_rows(client), [{"Expected": "e0"}])
+
+    def test_payload_without_existing_item_drops_blank_table_rows(self) -> None:
+        client = UpsertSchemaClient(self.TABLE_SCHEMA)
+        wizard = self._table_wizard(
+            client,
+            {"요약": "Summary", "Steps.Action": "Steps"},
+            table_rows=(("new0", None), (None, None), ("new2", None)),
+        )
+
+        payload = wizard.build_payloads(force=True, fetch_existing_items=False).iloc[0]["payload_json"]
+
         self.assertEqual(
-            [[cell["name"] for cell in row] for row in table[0]["values"]],
-            [["Action"]],
+            [[cell["value"] for cell in row] for row in payload["customFields"][0]["values"]],
+            [["new0"], ["new2"]],
         )
 
     def test_update_with_all_table_columns_replaces_the_table(self) -> None:
-        client = UpsertSchemaClient(self.TABLE_SCHEMA)
+        client = self._existing_table_client(("old0", "e0"), ("old1", "e1"))
         selected_mapping = {"요약": "Summary", "Steps.Action": "Steps", "Steps.Expected": "Steps"}
         wizard = self._table_wizard(client, selected_mapping)
 
