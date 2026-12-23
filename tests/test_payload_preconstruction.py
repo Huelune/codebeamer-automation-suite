@@ -252,6 +252,57 @@ class TrackerItemPreconstructionTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "날짜"):
                     TrackerItemBase().set_field_value("end_date", raw_value, self._date_field_info(builtin=True))
 
+    def test_same_reference_is_sent_once(self) -> None:
+        """서버는 한 필드에 같은 값이 두 번 오면 생성을 `Duplicate key`로 거절한다."""
+        values = [
+            {"id": 7, "name": "login1", "type": "UserReference"},
+            {"id": 5, "name": "Team", "type": "GroupReference"},
+            {"id": 7, "name": "login1", "type": "UserReference"},
+            # id가 같아도 종류가 다르면 다른 대상이다.
+            {"id": 7, "name": "Tester", "type": "RoleReference"},
+        ]
+        expected = [(7, "UserReference"), (5, "GroupReference"), (7, "RoleReference")]
+        custom_info = {
+            "field_id": 9,
+            "field_name": "담당자",
+            "field_type": "MemberField",
+            "value_model": "ChoiceFieldValue",
+            "is_supported": True,
+            "payload_target_kind": PayloadTargetKind.CUSTOM_FIELD.value,
+            "preconstruction_kind": PreconstructionKind.FIELD_VALUE.value,
+        }
+        builtin_info = {
+            **custom_info,
+            "payload_target_kind": PayloadTargetKind.BUILTIN_FIELD.value,
+            "preconstruction_kind": PreconstructionKind.REFERENCE_LIST.value,
+        }
+        item = TrackerItemBase()
+        item.set_field_value("담당자", values, custom_info)
+        item.set_field_value("assigned_to", values, builtin_info)
+
+        payload = item.to_create_payload()
+
+        for sent in (payload["customFields"][0]["values"], payload["assignedTo"]):
+            self.assertEqual([(value["id"], value["type"]) for value in sent], expected)
+
+    def test_same_tracker_item_id_is_sent_once(self) -> None:
+        item = TrackerItemBase()
+        item.set_field_value(
+            "subjects",
+            ["[ITEM:101]", "[ITEM:102]", "101"],
+            {
+                "field_id": 17,
+                "field_name": "Subjects",
+                "field_type": "TrackerItemChoiceField",
+                "reference_type": ReferenceType.TRACKER_ITEM.value,
+                "is_supported": True,
+                "payload_target_kind": PayloadTargetKind.BUILTIN_FIELD.value,
+                "preconstruction_kind": PreconstructionKind.REFERENCE_LIST.value,
+            },
+        )
+
+        self.assertEqual([value["id"] for value in item.to_create_payload()["subjects"]], [101, 102])
+
 
 class WizardPayloadResolutionTest(unittest.TestCase):
     def setUp(self) -> None:

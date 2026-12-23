@@ -17,6 +17,7 @@ from .common import _serialize_value
 from .common import _stringify_scalar
 from .common import format_codebeamer_datetime
 from .references import _build_reference
+from .references import _unique_references
 
 
 @dataclass
@@ -112,7 +113,7 @@ class ChoiceFieldValue(AbstractFieldValue):
         values = [] if value is None else _as_list(value)
         return cls(
             **cls._base_kwargs(field_info),
-            values=[_build_reference(item, reference_type) for item in values],
+            values=_unique_references([_build_reference(item, reference_type) for item in values]),
         )
 
 

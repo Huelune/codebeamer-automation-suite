@@ -167,3 +167,13 @@ def _build_reference(raw_value: Any, reference_type: str | None = None) -> Any:
     resolved_type = raw_value.get("type") or reference_type
     reference_cls = BaseReference.resolve_type(resolved_type)
     return reference_cls.from_raw(raw_value, reference_type=resolved_type)
+
+
+def _unique_references(references: list[Any]) -> list[Any]:
+    """같은 대상은 처음 것만 남긴다. 서버는 한 필드에 같은 값이 두 번 오면 요청을 거절한다."""
+    unique: dict[Any, Any] = {}
+    for index, reference in enumerate(references):
+        reference_id = getattr(reference, "id", None)
+        key = index if reference_id is None else (reference_id, getattr(reference, "type", None))
+        unique.setdefault(key, reference)
+    return list(unique.values())
